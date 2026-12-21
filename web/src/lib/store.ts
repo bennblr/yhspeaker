@@ -9,9 +9,12 @@ import type {
   DmParticipant,
   InitState,
   OnlineUser,
+  NotificationPrefs,
   Role,
   ServerSummary,
+  VoiceContext,
 } from '@tsds/shared';
+import { DEFAULT_NOTIFICATION_PREFS } from '@tsds/shared';
 import { loadSettings, saveSettings, MAX_USER_VOLUME, type MicSettings } from './settings';
 import {
   defaultSidebarPrefs,
@@ -59,6 +62,9 @@ export interface AppState {
   servers: ServerSummary[];
   serverId: string | null;
   serverName: string | null;
+  // Голосовой контекст подключения: канал, сервер и права вещания могут
+  // относиться к другому серверу, чем открытый сейчас.
+  voiceContext: VoiceContext | null;
   connection: 'connecting' | 'online' | 'offline';
   activeChannelId: string | null;
   unlockedChannels: string[];
@@ -75,6 +81,10 @@ export interface AppState {
   dmConversations: DmConversation[];
   dmPeer: DmParticipant | null;
   dmUnread: Record<string, number>;
+  // Открыт ли экран личных чатов (список и переписка) вместо канала.
+  dmOpen: boolean;
+  // Настройки уведомлений аккаунта: личные, упоминания, все сообщения каналов.
+  notifications: NotificationPrefs;
   speaking: string[];
   // Сырой список говорящих всего сервера: нужен оверлею, чтобы подсвечивать
   // вещающих из другого канала. Основной интерфейс использует отфильтрованный.
@@ -96,6 +106,7 @@ export interface AppState {
   setBroadcastGroups: (groups: BroadcastGroup[]) => void;
   setRoles: (roles: Role[]) => void;
   setServers: (servers: ServerSummary[]) => void;
+  setVoiceContext: (context: VoiceContext | null) => void;
   setConnection: (connection: AppState['connection']) => void;
   setActiveChannel: (channelId: string) => void;
   markChannelUnlocked: (channelId: string) => void;
@@ -110,6 +121,10 @@ export interface AppState {
   setDmMessages: (peerId: string, messages: DirectMessage[]) => void;
   setDmPeer: (peer: DmParticipant | null) => void;
   addDmMessage: (message: DirectMessage) => void;
+  openDm: (peer: DmParticipant | null) => void;
+  closeDm: () => void;
+  markDmRead: (peerId: string) => void;
+  setNotifications: (patch: Partial<NotificationPrefs>) => void;
   setSpeaking: (userIds: string[]) => void;
   setSpeakingAll: (userIds: string[]) => void;
   setAudibleBroadcasters: (userIds: string[]) => void;
@@ -193,6 +208,7 @@ export const useApp = create<AppState>((set, get) => ({
   servers: [],
   serverId: null,
   serverName: null,
+  voiceContext: null,
   connection: 'connecting',
   activeChannelId: lastChannel,
   unlockedChannels: [],
@@ -206,6 +222,8 @@ export const useApp = create<AppState>((set, get) => ({
   dmConversations: [],
   dmPeer: null,
   dmUnread: {},
+  dmOpen: false,
+  notifications: { ...DEFAULT_NOTIFICATION_PREFS },
   speaking: [],
   speakingAll: [],
   audibleBroadcasters: [],
@@ -256,19 +274,25 @@ export const useApp = create<AppState>((set, get) => ({
       servers: state.servers ?? [],
       serverId,
       serverName: state.server?.name ?? null,
+      voiceContext:
+        state.voiceContext !== undefined ? state.voiceContext : previous.voiceContext,
       connection: 'online',
       activeChannelId,
       unlockedChannels,
       channelLock: null,
       messageCounts: state.messageCounts ?? {},
+      notifications: { ...DEFAULT_NOTIFICATION_PREFS, ...(state.notifications ?? {}) },
       sidebarCollapsed: prefs.collapsed,
       channelOrder: prefs.order,
       ...(serverChanged
         ? {
             unread: {},
+            dmOpen: false,
+            dmPeer: null,
+            dmUnread: {},
             speaking: [],
             speakingAll: [],
-            audibleBroadcasters: [],
+            ...(previous.voice.channelId ? {} : { audibleBroadcasters: [] }),
           }
         : {}),
     });
@@ -313,6 +337,8 @@ export const useApp = create<AppState>((set, get) => ({
 
   setServers: (servers) => set({ servers }),
 
+  setVoiceContext: (voiceContext) => set({ voiceContext }),
+
   setConnection: (connection) => set({ connection }),
 
   setActiveChannel: (channelId) => {
@@ -321,6 +347,7 @@ export const useApp = create<AppState>((set, get) => ({
       activeChannelId: channelId,
       unread: { ...state.unread, [channelId]: 0 },
       dmPeer: null,
+      dmOpen: false,
     }));
   },
 
@@ -413,7 +440,19 @@ export const useApp = create<AppState>((set, get) => ({
     set({ channelOrder: ids });
   },
 
-  setDmConversations: (dmConversations) => set({ dmConversations }),
+  setDmConversations: (dmConversations) => {
+    set((state) => {
+      const dmUnread = { ...state.dmUnread };
+      for (const conversation of dmConversations) {
+        const viewing = state.dmOpen && state.dmPeer?.id === conversation.peer.id;
+        if (viewing) dmUnread[conversation.peer.id] = 0;
+        else if (typeof conversation.unread === 'number') {
+          dmUnread[conversation.peer.id] = conversation.unread;
+        }
+      }
+      return { dmConversations, dmUnread };
+    });
+  },
 
   setDmMessages: (peerId, messages) => {
     set((state) => ({
@@ -428,6 +467,27 @@ export const useApp = create<AppState>((set, get) => ({
     }));
   },
 
+  openDm: (dmPeer) => {
+    set((state) => ({
+      dmOpen: true,
+      dmPeer,
+      dmUnread: dmPeer ? { ...state.dmUnread, [dmPeer.id]: 0 } : state.dmUnread,
+    }));
+  },
+
+  closeDm: () => set({ dmOpen: false, dmPeer: null }),
+
+  markDmRead: (peerId) => {
+    set((state) => {
+      if (!state.dmUnread[peerId]) return state;
+      return { dmUnread: { ...state.dmUnread, [peerId]: 0 } };
+    });
+  },
+
+  setNotifications: (patch) => {
+    set((state) => ({ notifications: { ...state.notifications, ...patch } }));
+  },
+
   addDmMessage: (message) => {
     const state = get();
     const meId = state.me?.id;
@@ -436,7 +496,7 @@ export const useApp = create<AppState>((set, get) => ({
     const peer = fromMe ? message.to : message.from;
     const list = state.dmMessages[peer.id] ?? [];
     if (list.some((item) => item.id === message.id)) return;
-    const active = state.dmPeer?.id === peer.id;
+    const active = state.dmOpen && state.dmPeer?.id === peer.id;
     const previous = state.dmConversations.find((item) => item.peer.id === peer.id);
     set({
       dmMessages: { ...state.dmMessages, [peer.id]: [...list, message].slice(-300) },
@@ -445,6 +505,7 @@ export const useApp = create<AppState>((set, get) => ({
           peer,
           last: message,
           count: previous ? (previous.count === undefined ? undefined : previous.count + 1) : 1,
+          unread: active || fromMe ? 0 : (previous?.unread ?? 0) + 1,
         },
         ...state.dmConversations.filter((item) => item.peer.id !== peer.id),
       ],
@@ -543,6 +604,7 @@ export const useApp = create<AppState>((set, get) => ({
       servers: [],
       serverId: null,
       serverName: null,
+      voiceContext: null,
       connection: 'connecting',
       activeChannelId: null,
       unlockedChannels: [],
@@ -556,6 +618,8 @@ export const useApp = create<AppState>((set, get) => ({
       dmConversations: [],
       dmPeer: null,
       dmUnread: {},
+      dmOpen: false,
+      notifications: { ...DEFAULT_NOTIFICATION_PREFS },
       speaking: [],
       speakingAll: [],
       audibleBroadcasters: [],

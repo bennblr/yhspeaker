@@ -5,6 +5,7 @@ import {
   Hash,
   HeadphoneOff,
   Lock,
+  MessageCircle,
   MicOff,
   MonitorUp,
   Plus,
@@ -12,22 +13,23 @@ import {
   Shield,
   ShieldCheck,
   SlidersHorizontal,
+  Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { hasPermission, type Channel, type OnlineUser } from '@tsds/shared';
 import { Avatar } from './Avatar';
 import { LabelBadge } from './LabelBadge';
+import { OnlineModal } from './OnlineModal';
 import { UserBar } from './UserBar';
 import { UserMenu } from './UserMenu';
-import { NewDmDialog } from './NewDmDialog';
 import { useApp } from '../lib/store';
 import { cn, serverLabel } from '../lib/utils';
 import {
   canDragUser,
   joinVoice,
   moveUserToChannel,
-  openDirectChat,
+  openDmScreen,
   selectChannel,
 } from '../lib/actions';
 import { primaryRole, roleLabel } from '../lib/roles';
@@ -475,9 +477,9 @@ export function Sidebar({
   const messageCounts = useApp((state) => state.messageCounts);
   const sidebarCollapsed = useApp((state) => state.sidebarCollapsed);
   const channelOrder = useApp((state) => state.channelOrder);
-  const dmConversations = useApp((state) => state.dmConversations);
-  const dmPeer = useApp((state) => state.dmPeer);
+  const dmOpen = useApp((state) => state.dmOpen);
   const dmUnread = useApp((state) => state.dmUnread);
+  const dmUnreadTotal = Object.values(dmUnread).reduce((sum, value) => sum + value, 0);
   const speaking = useApp((state) => state.speaking);
   const voiceChannelId = useApp((state) => state.voice.channelId);
   const connection = useApp((state) => state.connection);
@@ -502,11 +504,11 @@ export function Sidebar({
 
   const [dragUser, setDragUser] = useState<OnlineUser | null>(null);
   const [overChannelId, setOverChannelId] = useState<string | null>(null);
+  const [onlineOpen, setOnlineOpen] = useState(false);
   const [dragChannel, setDragChannel] = useState<{ id: string; type: Channel['type'] } | null>(
     null,
   );
   const [channelDrop, setChannelDrop] = useState<{ id: string; after: boolean } | null>(null);
-  const [newDmOpen, setNewDmOpen] = useState(false);
   const dragState = useMemo<DragState>(
     () => ({
       user: dragUser,
@@ -592,7 +594,16 @@ export function Sidebar({
           <div className="truncate text-sm font-bold tracking-wide text-white">
             {serverName ?? serverLabel(config?.serverName)}
           </div>
-          <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-muted">
+          <button
+            type="button"
+            onClick={() => setOnlineOpen(true)}
+            disabled={connection !== 'online'}
+            title={connection === 'online' ? 'Показать, кто в сети' : undefined}
+            className={cn(
+              'flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-muted transition',
+              connection === 'online' && 'hover:text-slate-100',
+            )}
+          >
             <span
               className={cn(
                 'h-1.5 w-1.5 rounded-full',
@@ -608,68 +619,42 @@ export function Sidebar({
               : connection === 'connecting'
                 ? 'подключение'
                 : 'нет связи'}
-          </div>
+          </button>
         </div>
+        <button
+          type="button"
+          className="icon-btn h-8 w-8 shrink-0"
+          onClick={() => setOnlineOpen(true)}
+          disabled={connection !== 'online'}
+          title="Кто в сети"
+          aria-label="Кто в сети"
+        >
+          <Users className="h-4 w-4" />
+        </button>
       </div>
 
       <div className="flex-1 overflow-y-auto px-2 pb-3">
-        <DragContext.Provider value={dragState}>
-        <SectionTitle
-          collapsed={sidebarCollapsed.dm}
-          onToggle={() => toggleSidebarSection('dm')}
-          onAdd={() => setNewDmOpen(true)}
-          addTitle="Начать личный чат"
+        <button
+          type="button"
+          onClick={() => {
+            openDmScreen();
+            onNavigate?.();
+          }}
+          className={cn(
+            'sidebar-item mb-1 mt-2 w-full',
+            dmOpen && 'sidebar-item-active',
+          )}
+          title="Личные чаты"
         >
-          Личные сообщения
-        </SectionTitle>
-        {!sidebarCollapsed.dm && (
-          <div className="space-y-0.5">
-            {dmConversations.map((conversation) => {
-              const count = dmUnread[conversation.peer.id] ?? 0;
-              return (
-                <button
-                  key={conversation.peer.id}
-                  type="button"
-                  onClick={() => {
-                    openDirectChat(conversation.peer);
-                    onNavigate?.();
-                  }}
-                  className={cn(
-                    'sidebar-item group',
-                    dmPeer?.id === conversation.peer.id && 'sidebar-item-active',
-                  )}
-                  title={`Личный чат с ${conversation.peer.displayName}`}
-                >
-                  <Avatar
-                    id={conversation.peer.id}
-                    name={conversation.peer.displayName}
-                    size="xs"
-                  />
-                  <span className="min-w-0 flex-1 truncate">{conversation.peer.displayName}</span>
-                  {conversation.count !== undefined && (
-                    <span
-                      className="shrink-0 text-[10px] font-semibold text-muted/80"
-                      title={`Сообщений: ${conversation.count}`}
-                    >
-                      {conversation.count > 999 ? '999+' : conversation.count}
-                    </span>
-                  )}
-                  {count > 0 && (
-                    <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-bold text-white">
-                      {count > 99 ? '99+' : count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-            {dmConversations.length === 0 && (
-              <p className="px-2 pb-1 text-[11px] leading-relaxed text-muted/80">
-                Нажмите «+», чтобы написать участнику.
-              </p>
-            )}
-          </div>
-        )}
-
+          <MessageCircle className="h-4 w-4 shrink-0" />
+          <span className="min-w-0 flex-1 truncate text-left">Личные чаты</span>
+          {dmUnreadTotal > 0 && (
+            <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+              {dmUnreadTotal > 99 ? '99+' : dmUnreadTotal}
+            </span>
+          )}
+        </button>
+        <DragContext.Provider value={dragState}>
         <SectionTitle
           collapsed={sidebarCollapsed.voice}
           onToggle={() => toggleSidebarSection('voice')}
@@ -690,7 +675,7 @@ export function Sidebar({
                   unread={0}
                   messageCount={0}
                   connected={voiceChannelId === channel.id}
-                  active={!dmPeer && activeChannelId === channel.id}
+                  active={!dmOpen && activeChannelId === channel.id}
                   channelDrag={channelDrag}
                   onClick={() => handleChannel(channel)}
                 />
@@ -717,7 +702,7 @@ export function Sidebar({
                 unread={unread[channel.id] ?? 0}
                 messageCount={messageCounts[channel.id] ?? 0}
                 connected={false}
-                active={!dmPeer && activeChannelId === channel.id}
+                active={!dmOpen && activeChannelId === channel.id}
                 channelDrag={channelDrag}
                 onClick={() => handleChannel(channel)}
               />
@@ -734,11 +719,10 @@ export function Sidebar({
       </div>
 
       <UserBar onOpenSettings={onOpenSettings} onOpenAdmin={onOpenAdmin} />
-
-      <NewDmDialog
-        open={newDmOpen}
-        onClose={() => setNewDmOpen(false)}
-        onPicked={onNavigate}
+      <OnlineModal
+        open={onlineOpen}
+        onClose={() => setOnlineOpen(false)}
+        onNavigate={onNavigate}
       />
     </aside>
   );

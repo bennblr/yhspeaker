@@ -16,6 +16,9 @@ export interface Account {
   banned: boolean;
   // Активный сервер подключения. Роль и роли-права относятся именно к нему.
   serverId: string | null;
+  // Общий администратор платформы: права администратора на любом сервере.
+  platformAdmin?: boolean;
+  platformLogin?: string;
 }
 
 interface TokenPayload {
@@ -61,20 +64,28 @@ export class AuthService {
 
   // Аккаунт сам по себе не хранит роль: она берётся из членства на сервере.
   accountFor(user: StoredUser, serverId?: string): Account {
-    const target = serverId && this.store.membership(serverId, user.id)
+    const preferred = serverId && this.store.membership(serverId, user.id)
       ? serverId
       : this.store.preferredServerId(user.id) ?? null;
+    const target = user.platformAdmin
+      ? (serverId && this.store.serverById(serverId)
+          ? serverId
+          : preferred ?? this.store.defaultServerId())
+      : preferred;
     const membership = target ? this.store.membership(target, user.id) : undefined;
     return {
       id: user.id,
       username: user.username,
       displayName: user.displayName,
       label: membership?.label,
-      role: membership?.role ?? 'guest',
-      roleIds: membership ? [...membership.roleIds] : [],
+      role: user.platformAdmin ? 'admin' : (membership?.role ?? 'guest'),
+      roleIds: user.platformAdmin ? [] : (membership ? [...membership.roleIds] : []),
       isGuest: false,
       banned: user.banned,
       serverId: target,
+      ...(user.platformAdmin
+        ? { platformAdmin: true, platformLogin: user.platformLogin }
+        : {}),
     };
   }
 
@@ -208,6 +219,77 @@ export class AuthService {
       candidate = `${root}${suffix}`;
     }
     return candidate;
+  }
+
+  private platformUsername(login: string): string {
+    const base = login
+      .toLowerCase()
+      .replace(/[^a-z0-9_.-]+/g, '_')
+      .replace(/^[_.-]+|[_.-]+$/g, '')
+      .slice(0, 20);
+    const root = base.length >= 3 ? base : `pa_${base || 'admin'}`;
+    let candidate = root;
+    let suffix = 1;
+    while (this.store.userByUsername(candidate)) {
+      suffix += 1;
+      candidate = `${root}${suffix}`;
+    }
+    return candidate.slice(0, 24);
+  }
+
+  private platformDisplayName(baseRaw: string, login: string, exceptId: string | null): string {
+    const base = (baseRaw.trim() || login).slice(0, 32);
+    const taken = (name: string) => {
+      const normalized = name.trim().toLowerCase();
+      return this.store.users().some(
+        (u) =>
+          u.id !== exceptId &&
+          (u.displayName.toLowerCase() === normalized ||
+            u.username.toLowerCase() === normalized),
+      );
+    };
+    if (!taken(base)) return base;
+    const suffix = ` (${login})`;
+    const room = Math.max(1, 32 - suffix.length);
+    const candidate = `${base.slice(0, room)}${suffix}`.slice(0, 32);
+    if (!taken(candidate)) return candidate;
+    let index = 2;
+    let next = `${base.slice(0, room)}_${index}`;
+    while (taken(next)) {
+      index += 1;
+      next = `${base.slice(0, room)}_${index}`.slice(0, 32);
+    }
+    return next;
+  }
+
+  // Общий администратор платформы: один локальный аккаунт на логин платформы,
+  // чтобы права и чаты работали на всех серверах без отдельной регистрации.
+  async ensurePlatformAdmin(input: { login: string; name?: string }): Promise<StoredUser> {
+    const login = input.login.trim();
+    const normalized = login.toLowerCase();
+    const existing = this.store.userByPlatformLogin(normalized);
+    if (existing) {
+      if (existing.banned) this.store.setBanned(existing.id, false);
+      const desired = this.platformDisplayName(
+        input.name?.trim() || existing.displayName || login,
+        normalized,
+        existing.id,
+      );
+      if (desired !== existing.displayName) this.store.renameUser(existing.id, desired);
+      this.store.ensurePlatformAdminAccess(existing.id);
+      return this.store.userById(existing.id)!;
+    }
+    const username = this.platformUsername(login);
+    const displayName = this.platformDisplayName(input.name?.trim() || login, normalized, null);
+    const passwordHash = await hashPassword(crypto.randomBytes(24).toString('base64url'));
+    const created = this.store.createPlatformAdmin({
+      username,
+      displayName,
+      passwordHash,
+      platformLogin: normalized,
+    });
+    this.store.ensurePlatformAdminAccess(created.id);
+    return this.store.userById(created.id)!;
   }
 
   async authorizeGuest(input: { id: string; displayName: string; serverId: string }): Promise<{

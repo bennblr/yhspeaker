@@ -13,8 +13,8 @@ use tauri::image::Image;
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, Position, Size,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry,
 };
 use tauri_plugin_opener::OpenerExt;
 
@@ -29,6 +29,10 @@ const OVERLAY_COLOR_DEFAULT: &str = "#dfe5f2";
 const OVERLAY_WIDTH: f64 = 200.0;
 const OVERLAY_ROW: f64 = 24.0;
 const OVERLAY_EDIT_BAR: f64 = 30.0;
+const TOAST_WIDTH: f64 = 360.0;
+const TOAST_HEIGHT: f64 = 104.0;
+const TOAST_GAP: f64 = 16.0;
+const TOAST_DURATION_MS: u64 = 6500;
 
 // ---------------------------------------------------------------------------
 // Состояние приложения
@@ -170,6 +174,8 @@ pub struct Shared {
     hotkeys_ok: AtomicBool,
     overlay: Mutex<OverlayRuntime>,
     edit_generation: AtomicU64,
+    toast: Mutex<Option<Value>>,
+    toast_generation: AtomicU64,
     maximized: AtomicBool,
     tray: Mutex<Option<TrayHandles>>,
 }
@@ -192,6 +198,8 @@ impl Shared {
                 editing: false,
             }),
             edit_generation: AtomicU64::new(0),
+            toast: Mutex::new(None),
+            toast_generation: AtomicU64::new(0),
             maximized: AtomicBool::new(false),
             tray: Mutex::new(None),
         }
@@ -1249,6 +1257,140 @@ fn apply_overlay_config(app: &AppHandle, patch: &Value) -> Value {
     value
 }
 
+// ---------------------------------------------------------------------------
+// Всплывающие уведомления поверх всех окон
+// ---------------------------------------------------------------------------
+
+fn sanitize_notify_payload(value: &Value) -> Option<Value> {
+    let source = value.as_object()?;
+    let kind = match source.get("type").and_then(|item| item.as_str()) {
+        Some("mention") => "mention",
+        Some("channel") => "channel",
+        _ => "dm",
+    };
+    let title: String = source
+        .get("title")
+        .and_then(|item| item.as_str())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(120)
+        .collect();
+    let body: String = source
+        .get("body")
+        .and_then(|item| item.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(400)
+        .collect();
+    if title.is_empty() && body.is_empty() {
+        return None;
+    }
+    let mut payload = json!({
+        "type": kind,
+        "title": if title.is_empty() { "Новое сообщение".to_string() } else { title },
+        "body": body,
+    });
+    if let Some(map) = payload.as_object_mut() {
+        for key in ["userId", "channelId", "serverId"] {
+            if let Some(text) = source.get(key).and_then(|item| item.as_str()) {
+                let cleaned: String = text.chars().take(80).collect();
+                if !cleaned.is_empty() {
+                    map.insert(key.to_string(), Value::String(cleaned));
+                }
+            }
+        }
+    }
+    Some(payload)
+}
+
+fn ensure_toast_window(app: &AppHandle) -> Option<WebviewWindow> {
+    if let Some(window) = app.get_webview_window("toast") {
+        return Some(window);
+    }
+    let window = WebviewWindowBuilder::new(app, "toast", WebviewUrl::App("toast.html".into()))
+        .title("LA2Speak — уведомление")
+        .inner_size(TOAST_WIDTH, TOAST_HEIGHT)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .shadow(false)
+        .focused(false)
+        .visible(false)
+        .build();
+    match window {
+        Ok(window) => {
+            let _ = window.set_always_on_top(true);
+            Some(window)
+        }
+        Err(error) => {
+            eprintln!("[la2speak] не удалось создать уведомление: {error}");
+            None
+        }
+    }
+}
+
+fn position_toast(window: &WebviewWindow) {
+    let monitor = window
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.current_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let width = (TOAST_WIDTH * scale).round() as i32;
+    let height = (TOAST_HEIGHT * scale).round() as i32;
+    let gap = (TOAST_GAP * scale).round() as i32;
+    let x = area.position.x + area.size.width as i32 - width - gap;
+    let y = area.position.y + area.size.height as i32 - height - gap;
+    let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+}
+
+fn show_toast(app: &AppHandle, payload: Value) {
+    let shared = app.state::<Shared>();
+    *shared.toast.lock().unwrap() = Some(payload.clone());
+    let generation = shared.toast_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let Some(window) = ensure_toast_window(app) else {
+        return;
+    };
+    let _ = window.set_size(Size::Logical(LogicalSize::new(TOAST_WIDTH, TOAST_HEIGHT)));
+    position_toast(&window);
+    let _ = window.emit(
+        "toast:show",
+        json!({ "payload": payload, "duration": TOAST_DURATION_MS }),
+    );
+    let _ = window.show();
+    let timer_app = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(TOAST_DURATION_MS));
+        let shared = timer_app.state::<Shared>();
+        if shared.toast_generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        shared.toast.lock().unwrap().take();
+        if let Some(window) = timer_app.get_webview_window("toast") {
+            let _ = window.hide();
+        }
+    });
+}
+
+fn hide_toast(app: &AppHandle) -> Option<Value> {
+    let shared = app.state::<Shared>();
+    shared.toast_generation.fetch_add(1, Ordering::SeqCst);
+    let payload = shared.toast.lock().unwrap().take();
+    if let Some(window) = app.get_webview_window("toast") {
+        let _ = window.hide();
+    }
+    payload
+}
+
 fn sanitize_overlay_state(value: &Value) -> Option<Value> {
     let participants = value.get("participants")?.as_array()?;
     let mut cleaned: Vec<Value> = Vec::new();
@@ -1638,6 +1780,13 @@ fn dispatch(app: &AppHandle, method: &str, params: &Value) -> Result<Value, Stri
             }
             Ok(json!({}))
         }
+        "notify" => {
+            let raw = params.get("payload").cloned().unwrap_or(Value::Null);
+            if let Some(payload) = sanitize_notify_payload(&raw) {
+                show_toast(app, payload);
+            }
+            Ok(json!({ "ok": true }))
+        }
         _ => Err(format!("unknown method: {method}")),
     }
 }
@@ -1755,6 +1904,33 @@ fn overlay_end_edit(app: AppHandle) {
     finish_overlay_editing(&app);
 }
 
+#[tauri::command]
+fn toast_snapshot(shared: tauri::State<'_, Shared>) -> Value {
+    match shared.toast.lock().unwrap().clone() {
+        Some(payload) => json!({ "payload": payload, "duration": TOAST_DURATION_MS }),
+        None => Value::Null,
+    }
+}
+
+#[tauri::command]
+fn toast_clicked(app: AppHandle) {
+    if let Some(payload) = hide_toast(&app) {
+        let mut event = json!({
+            "type": "notify-clicked",
+            "kind": payload.get("type").and_then(|value| value.as_str()).unwrap_or("dm"),
+        });
+        if let Some(map) = event.as_object_mut() {
+            for key in ["userId", "channelId", "serverId"] {
+                if let Some(value) = payload.get(key).filter(|item| item.is_string()) {
+                    map.insert(key.to_string(), value.clone());
+                }
+            }
+        }
+        emit_web(&app, event);
+    }
+    show_main(&app);
+}
+
 // ---------------------------------------------------------------------------
 // Запуск
 // ---------------------------------------------------------------------------
@@ -1822,7 +1998,9 @@ pub fn run() {
             window_minimize,
             window_close,
             overlay_snapshot,
-            overlay_end_edit
+            overlay_end_edit,
+            toast_snapshot,
+            toast_clicked
         ])
         .build(tauri::generate_context!())
         .expect("не удалось собрать приложение LA2Speak")

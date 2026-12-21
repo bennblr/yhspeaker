@@ -3,6 +3,7 @@ import {
   hasPermission,
   isChannelVisible,
   type AckResult,
+  type BaseRole,
   type ConsumerParams,
   type MediaKind,
   type OnlineUser,
@@ -111,10 +112,15 @@ export class VoiceManager {
       for (const listener of this.sessions.list()) {
         const socket = this.sessions.getSocket(listener.sessionId);
         if (!socket) continue;
+        const voiceServer = this.sessions.voiceServerOf(listener);
         socket.emit(
           'voice:activeSpeakers',
           list
-            .filter((item) => item.meta.serverId === listener.serverId)
+            .filter(
+              (item) =>
+                item.meta.serverId === listener.serverId ||
+                (voiceServer !== null && item.meta.serverId === voiceServer),
+            )
             .map((item) => ({
               userId: item.meta.accountId,
               sessionId: item.meta.sessionId,
@@ -174,6 +180,13 @@ export class VoiceManager {
     return this.peers.get(sessionId);
   }
 
+  private roleViewFor(serverId: string, online: OnlineUser): { role: BaseRole; roleIds: string[] } {
+    if (online.isGuest) return { role: 'guest', roleIds: [] };
+    const view = this.sessions.memberRoleView(serverId, online.id);
+    if (view) return { role: view.role, roleIds: view.roleIds };
+    return { role: online.role, roleIds: online.roleIds };
+  }
+
   private ensurePeer(sessionId: string, accountId: string): Peer {
     let peer = this.peers.get(sessionId);
     if (!peer) {
@@ -198,16 +211,19 @@ export class VoiceManager {
     }
     const online = this.sessions.get(sessionId);
     if (!online) return { ok: false, error: 'Сессия не найдена' };
-    // Голос не пересекает границы серверов: канал чужого сервера не виден,
-    // даже если его идентификатор каким-то образом известен.
-    if (channel.serverId !== online.serverId) {
+    // Голос не пересекает границы серверов: войти можно только в канал
+    // сервера, где аккаунт состоит (общий администратор состоит везде).
+    const isMember = !online.isGuest && Boolean(this.store.membership(channel.serverId, online.id));
+    const isPlatformAdmin = Boolean(this.store.userById(online.id)?.platformAdmin);
+    if (!isMember && !isPlatformAdmin && channel.serverId !== online.serverId) {
       return { ok: false, error: 'Этот канал недоступен вам' };
     }
-    if (!isChannelVisible(online, channel)) {
+    const view = this.roleViewFor(channel.serverId, online);
+    if (!isChannelVisible(view, channel)) {
       return { ok: false, error: 'Этот канал недоступен вам' };
     }
     if (
-      online.role !== 'admin' &&
+      view.role !== 'admin' &&
       channel.passwordHash &&
       !this.sessions.isChannelUnlocked(online.id, channelId)
     ) {
@@ -220,6 +236,8 @@ export class VoiceManager {
 
     const existing = this.getPeer(sessionId);
     if (online.channelId === channelId && existing && !existing.closed && existing.sendTransport) {
+      this.sessions.update(sessionId, { voiceServerId: channel.serverId }, false);
+      this.sessions.emitVoiceContext(sessionId);
       socket.emit('voice:transports', {
         send: transportParams(existing.sendTransport),
         recv: transportParams(existing.recvTransport!),
@@ -240,12 +258,15 @@ export class VoiceManager {
 
     this.sessions.update(sessionId, {
       channelId,
+      voiceServerId: channel.serverId,
       broadcasting: false,
       broadcastAll: false,
       broadcastGroupIds: [],
       broadcastPriority: false,
+      broadcastSilent: false,
       screenSharing: false,
     });
+    this.sessions.emitVoiceContext(sessionId);
 
     const peer = this.ensurePeer(sessionId, online.id);
     peer.closed = false;
@@ -344,7 +365,7 @@ export class VoiceManager {
       const meta: ProducerMeta = {
         sessionId,
         accountId: online.id,
-        serverId: online.serverId,
+        serverId: this.sessions.voiceServerOf(online) ?? this.store.channelById(online.channelId)?.serverId ?? online.serverId,
         channelId: online.channelId,
         source,
         kind,
@@ -355,7 +376,9 @@ export class VoiceManager {
 
       if (source === 'mic') {
         await this.observer.addProducer({ producerId: producer.id }).catch(() => undefined);
-        if (online.serverMuted) await producer.pause().catch(() => undefined);
+        if (online.serverMuted || (online.broadcasting && online.broadcastSilent)) {
+          await producer.pause().catch(() => undefined);
+        }
       } else if (kind === 'video') {
         this.sessions.update(sessionId, { screenSharing: true });
       }
@@ -415,13 +438,14 @@ export class VoiceManager {
   ): Promise<AckResult> {
     const online = this.sessions.get(sessionId);
     if (!online) return { ok: false, error: 'Сессия не найдена' };
-    const serverRoles = this.store.roles(online.serverId ?? '');
-    if (!hasPermission(online, serverRoles, 'broadcast')) {
+    const serverId = this.sessions.voiceServerOf(online) ?? online.serverId ?? '';
+    const serverRoles = this.store.roles(serverId);
+    if (!hasPermission(this.roleViewFor(serverId, online), serverRoles, 'broadcast')) {
       return { ok: false, error: 'Недостаточно прав для вещания во все каналы' };
     }
 
     const knownGroups = new Set(
-      this.store.broadcastGroups(online.serverId ?? '').map((group) => group.id),
+      this.store.broadcastGroups(serverId).map((group) => group.id),
     );
     const groupIds = [...new Set(targets.groupIds)].filter((id) => knownGroups.has(id));
     if (targets.groupIds.length > 0 && groupIds.length === 0) {
@@ -448,9 +472,42 @@ export class VoiceManager {
       broadcastAll: all,
       broadcastGroupIds: groupIds,
       broadcastPriority: enabled && priority,
+      broadcastSilent: enabled ? online.broadcastSilent : false,
     });
+    await this.updateMicPaused(sessionId);
     this.reconcileAll();
     return { ok: true };
+  }
+
+  // Управление звуком во время вещания: сам эфир и статус вещающего
+  // сохраняются, но микрофон перестаёт уходить слушателям.
+  async setBroadcastSound(sessionId: string, enabled: boolean): Promise<AckResult> {
+    const online = this.sessions.get(sessionId);
+    if (!online) return { ok: false, error: 'Сессия не найдена' };
+    if (!online.broadcasting) {
+      return { ok: false, error: 'Вещание не запущено' };
+    }
+    this.sessions.update(sessionId, { broadcastSilent: !enabled });
+    await this.updateMicPaused(sessionId);
+    this.reconcileAll();
+    return { ok: true };
+  }
+
+  private async updateMicPaused(sessionId: string): Promise<void> {
+    const online = this.sessions.get(sessionId);
+    if (!online) return;
+    const paused = online.serverMuted || (online.broadcasting && online.broadcastSilent);
+    for (const [producerId, meta] of this.producerMeta) {
+      if (meta.sessionId !== sessionId || meta.source !== 'mic') continue;
+      const producer = this.producers.get(producerId);
+      if (!producer) continue;
+      try {
+        if (paused) await producer.pause();
+        else await producer.resume();
+      } catch {
+        /* producer closed */
+      }
+    }
   }
 
   // Пересчитывает аудиторию после изменения состава групп.
@@ -460,7 +517,7 @@ export class VoiceManager {
     );
     let changed = false;
     for (const user of this.sessions.list()) {
-      if (user.serverId !== serverId) continue;
+      if (this.sessions.voiceServerOf(user) !== serverId) continue;
       if (!user.broadcastGroupIds.some((id) => !knownGroups.has(id))) continue;
       const groupIds = user.broadcastGroupIds.filter((id) => knownGroups.has(id));
       this.sessions.update(
@@ -476,6 +533,7 @@ export class VoiceManager {
       changed = true;
     }
     if (changed) this.sessions.broadcastUsers();
+    this.sessions.emitVoiceContextForServer(serverId);
     this.reconcileAll();
   }
 
@@ -484,17 +542,25 @@ export class VoiceManager {
     const roles = this.store.roles(serverId);
     let changed = false;
     for (const user of this.sessions.list()) {
-      if (user.serverId !== serverId) continue;
+      if (this.sessions.voiceServerOf(user) !== serverId) continue;
       if (!user.broadcasting) continue;
-      if (hasPermission(user, roles, 'broadcast')) continue;
+      if (hasPermission(this.roleViewFor(serverId, user), roles, 'broadcast')) continue;
       this.sessions.update(
         user.sessionId,
-        { broadcasting: false, broadcastAll: false, broadcastGroupIds: [], broadcastPriority: false },
+        {
+          broadcasting: false,
+          broadcastAll: false,
+          broadcastGroupIds: [],
+          broadcastPriority: false,
+          broadcastSilent: false,
+        },
         false,
       );
+      void this.updateMicPaused(user.sessionId);
       changed = true;
     }
     if (changed) this.sessions.broadcastUsers();
+    this.sessions.emitVoiceContextForServer(serverId);
     this.reconcileAll();
   }
 
@@ -502,17 +568,10 @@ export class VoiceManager {
   // открытых на том же сервере.
   async applyServerMute(userId: string, serverId: string, muted: boolean): Promise<void> {
     if (!this.sessions.hasAccount(userId)) return;
-    this.sessions.updateAccountInServer(userId, serverId, { serverMuted: muted });
-    for (const [producerId, meta] of this.producerMeta) {
-      if (meta.accountId !== userId || meta.serverId !== serverId || meta.source !== 'mic') continue;
-      const producer = this.producers.get(producerId);
-      if (!producer) continue;
-      try {
-        if (muted) await producer.pause();
-        else await producer.resume();
-      } catch {
-        /* producer closed */
-      }
+    this.sessions.updateAccountInServerContext(userId, serverId, { serverMuted: muted });
+    for (const session of this.sessions.sessionsOf(userId)) {
+      if (!this.sessions.inServerContext(session, serverId)) continue;
+      await this.updateMicPaused(session.sessionId);
     }
   }
 
@@ -535,17 +594,22 @@ export class VoiceManager {
         sessionId,
         {
           channelId: null,
+          voiceServerId: null,
           broadcasting: false,
           broadcastAll: false,
           broadcastGroupIds: [],
           broadcastPriority: false,
+          broadcastSilent: false,
           screenSharing: false,
         },
         false,
       );
     }
     if (!peer) {
-      if (online) this.sessions.broadcastUsers();
+      if (online) {
+        this.sessions.emitVoiceContext(sessionId);
+        this.sessions.broadcastUsers();
+      }
       return;
     }
 
@@ -574,7 +638,10 @@ export class VoiceManager {
       /* closed */
     }
 
-    if (online) this.sessions.broadcastUsers();
+    if (online) {
+      this.sessions.emitVoiceContext(sessionId);
+      this.sessions.broadcastUsers();
+    }
     this.reconcileAll();
   }
 
@@ -617,15 +684,22 @@ export class VoiceManager {
 
   private isBroadcastAudience(recipient: OnlineUser, speaker: OnlineUser): boolean {
     if (!speaker.broadcasting) return false;
-    // Вещание не выходит за пределы своего сервера.
-    if (recipient.serverId !== speaker.serverId) return false;
+    // Тихий эфир: вещание запущено, но звук не передаётся.
+    if (speaker.broadcastSilent) return false;
+    // Вещание не выходит за пределы голосового сервера (просмотр другого
+    // сервера не разрывает голос и не отменяет слышимость).
+    const speakerServer = this.sessions.voiceServerOf(speaker);
+    const recipientServer = this.sessions.voiceServerOf(recipient);
+    if (!speakerServer || !recipientServer || speakerServer !== recipientServer) return false;
     // Гости слышат только участников своего канала: вещание во все каналы
     // и вещание на группы им недоступно.
-    if (recipient.role === 'guest') return false;
+    if (recipient.isGuest) return false;
+    const recipientView = this.sessions.memberRoleView(recipientServer, recipient.id);
+    if ((recipientView?.role ?? recipient.role) === 'guest') return false;
     if (speaker.broadcastAll) return true;
     if (speaker.broadcastGroupIds.length === 0) return false;
     return this.store
-      .broadcastGroups(speaker.serverId ?? '')
+      .broadcastGroups(speakerServer)
       .some(
         (group) =>
           speaker.broadcastGroupIds.includes(group.id) && group.memberIds.includes(recipient.id),
@@ -636,8 +710,10 @@ export class VoiceManager {
   // (и его другие устройства) в список не попадает — ему остальных слышно.
   private prioritySpeakersFor(peer: Peer, listener: OnlineUser): Set<string> {
     const result = new Set<string>();
+    const listenerServer = this.sessions.voiceServerOf(listener);
+    if (!listenerServer) return result;
     for (const user of this.sessions.list()) {
-      if (user.serverId !== listener.serverId) continue;
+      if (this.sessions.voiceServerOf(user) !== listenerServer) continue;
       if (!user.broadcasting || !user.broadcastPriority) continue;
       if (user.id === peer.accountId) continue;
       if (!this.isBroadcastAudience(listener, user)) continue;

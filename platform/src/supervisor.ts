@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { PlatformConfig } from './config.js';
+import { baseDomainFor } from './domain.js';
 import type { PlatformStore, TenantRecord } from './store.js';
 
 export type RuntimeStatus = 'starting' | 'running' | 'stopped' | 'error';
@@ -103,8 +104,17 @@ export class TenantSupervisor {
   }
 
   private envFor(tenant: TenantRecord): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    // Процесс тенанта не должен наследовать секреты платформы.
+    delete env.PLATFORM_ADMIN_PASSWORD;
+    delete env.PLATFORM_JWT_SECRET;
+    delete env.PLATFORM_SECRET_KEY;
+    delete env.PLATFORM_INTERNAL_TOKEN;
+    delete env.TENANT_COOKIE_DOMAIN;
+    const suffix =
+      this.config.tenantDomainSuffix || baseDomainFor(tenant.domains, this.config.publicHost);
     return {
-      ...process.env,
+      ...env,
       HOST: '127.0.0.1',
       PORT: String(tenant.httpPort),
       DATA_DIR: path.join(this.config.dataDir, 'tenants', tenant.id, 'data'),
@@ -120,6 +130,9 @@ export class TenantSupervisor {
       TENANT_ADMIN_LOGIN: tenant.adminLogin,
       TENANT_ADMIN_PASSWORD: this.passwordFor(tenant),
       TENANT_ADMIN_DISPLAY_NAME: tenant.adminLogin,
+      PLATFORM_INTERNAL_URL: `http://127.0.0.1:${this.config.port}`,
+      PLATFORM_INTERNAL_TOKEN: tenant.internalToken ?? '',
+      TENANT_COOKIE_DOMAIN: suffix && suffix.includes('.') ? `.${suffix}` : '',
     };
   }
 

@@ -31,10 +31,11 @@ export interface MicSettings {
   // слушатели не слышат никого, кроме вещающего.
   priorityKeys: BroadcastKeys;
   priorityMode: BroadcastMode;
-  // Звуковые сигналы: потеря связи и переходы участников в голосовом канале.
+  // Звуковые сигналы: потеря связи, переходы в голосовом канале и общий пинг.
   soundConnectionLost: boolean;
   soundChannelJoin: boolean;
   soundChannelLeave: boolean;
+  soundPing: boolean;
 }
 
 // Кнопки мыши, которые можно назначить на микрофон. Средняя и две боковые:
@@ -292,6 +293,7 @@ export const DEFAULT_SETTINGS: MicSettings = {
   soundConnectionLost: true,
   soundChannelJoin: true,
   soundChannelLeave: true,
+  soundPing: true,
 };
 
 const STORAGE_KEY = 'la2speak.settings.v1';

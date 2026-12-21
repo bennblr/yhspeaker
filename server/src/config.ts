@@ -93,6 +93,11 @@ export interface AppConfig {
   bootstrapAdminLogin: string;
   bootstrapAdminPassword: string;
   bootstrapAdminDisplayName: string;
+  // Внутренний API платформы: самостоятельные серверы и их домены.
+  platformInternalUrl: string;
+  platformInternalToken: string;
+  // Domain=.la2speak.com для общей сессии между поддоменами.
+  sessionCookieDomain: string;
 }
 
 export const config: AppConfig = {
@@ -122,4 +127,7 @@ export const config: AppConfig = {
   bootstrapAdminLogin: envString('TENANT_ADMIN_LOGIN', ''),
   bootstrapAdminPassword: envString('TENANT_ADMIN_PASSWORD', ''),
   bootstrapAdminDisplayName: envString('TENANT_ADMIN_DISPLAY_NAME', ''),
+  platformInternalUrl: envString('PLATFORM_INTERNAL_URL', '').replace(/\/+$/, ''),
+  platformInternalToken: envString('PLATFORM_INTERNAL_TOKEN', ''),
+  sessionCookieDomain: envString('TENANT_COOKIE_DOMAIN', ''),
 };

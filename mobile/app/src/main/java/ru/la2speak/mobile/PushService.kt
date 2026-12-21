@@ -2,24 +2,29 @@ package ru.la2speak.mobile
 
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import org.json.JSONObject
 
 class PushService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         AppPrefs.setFcmToken(this, token)
-        NativeEvents.emit("push-token", JSONObject().put("token", token))
+        NativeEvents.emit("push-token", org.json.JSONObject().put("token", token))
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        // Приложение открыто: личное сообщение уже пришло по сокету, системное
+        // Приложение открыто: сообщение уже пришло по сокету, системное
         // уведомление только задвоило бы его.
         if (NativeEvents.isAttached()) return
 
         val data = message.data
-        if (data["type"] != "dm") return
-        val userId = data["userId"].orEmpty()
-        val title = message.notification?.title ?: "Новое сообщение"
-        val body = message.notification?.body.orEmpty()
-        NotificationHelper.showDirectMessage(this, userId, title, body)
+        val type = data["type"]
+        if (type != "dm" && type != "mention" && type != "channel") return
+        NotificationHelper.showMessageNotification(
+            context = this,
+            type = type,
+            userId = data["userId"].orEmpty(),
+            channelId = data["channelId"].orEmpty(),
+            serverId = data["serverId"].orEmpty(),
+            title = message.notification?.title ?: "Новое сообщение",
+            body = message.notification?.body.orEmpty(),
+        )
     }
 }

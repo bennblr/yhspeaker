@@ -139,7 +139,14 @@ export interface OnlineUser {
   broadcastGroupIds: string[];
   // Приоритетное вещание: пока оно активно, слушатели слышат только вещающего.
   broadcastPriority: boolean;
+  // Вещание продолжается, но звук временно не передаётся.
+  broadcastSilent: boolean;
   screenSharing: boolean;
+  // Общий администратор платформы: права администратора на всех серверах.
+  platformAdmin?: boolean;
+  // Сервер, в голосовом канале которого сидит участник (может отличаться от
+  // открытого сервера: просмотр другого сервера не отключает от голоса).
+  voiceServerId?: string | null;
 }
 
 export interface BroadcastGroup {
@@ -187,11 +194,19 @@ export interface DirectMessage {
   ts: number;
 }
 
+// Звуковой сигнал всем, кто сейчас в сети на сервере.
+export interface PresencePing {
+  from: { id: string; displayName: string; label?: string };
+  ts: number;
+}
+
 export interface DmConversation {
   peer: DmParticipant;
   last: DirectMessage;
   // Количество сохранённых сообщений в переписке.
   count?: number;
+  // Непрочитанные входящие сообщения для этого аккаунта.
+  unread?: number;
 }
 
 export interface DmCandidate extends DmParticipant {
@@ -201,12 +216,47 @@ export interface DmCandidate extends DmParticipant {
   deviceName?: string;
 }
 
+// Какие события присылают уведомление пользователю. Настраивается каждым
+// участником отдельно и хранится на его аккаунте.
+export interface NotificationPrefs {
+  direct: boolean;
+  mentions: boolean;
+  allMessages: boolean;
+}
+
+export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
+  direct: true,
+  mentions: true,
+  allMessages: false,
+};
+
+export type NotifyEventType = 'dm' | 'mention' | 'channel';
+
+// Событие для локальных уведомлений клиента (тост поверх окон на ПК,
+// системное уведомление в браузере и мобильном приложении).
+export interface NotifyEvent {
+  type: NotifyEventType;
+  title: string;
+  body: string;
+  ts: number;
+  // Для личных сообщений — идентификатор собеседника.
+  userId?: string;
+  // Для сообщений канала — канал и сервер, где он находится.
+  channelId?: string;
+  channelName?: string;
+  serverId?: string;
+}
+
 export interface PublicServerConfig {
   serverName: string;
   allowGuests: boolean;
   guestInviteRequired: boolean;
   maxParticipants: number;
   version: string;
+  // Можно ли создавать самостоятельные серверы со своим доменом.
+  standaloneServers?: boolean;
+  // Суффикс ссылок серверов, например la2speak.com для yh.la2speak.com.
+  serverDomainSuffix?: string;
 }
 
 export interface ClientConfig extends PublicServerConfig {
@@ -226,7 +276,23 @@ export interface ServerSummary {
   canCreate: boolean;
   // Код приглашения виден только тем, у кого есть право приглашать.
   inviteCode?: string;
+  // Собственный домен самостоятельного сервера.
+  domain?: string;
+  standalone?: boolean;
   createdAt: number;
+  // Сервер другой площадки, доступный только общему администратору.
+  external?: boolean;
+  tenantName?: string;
+}
+
+// Голосовой контекст текущего подключения: в каком канале/сервере идёт голос.
+export interface VoiceContext {
+  serverId: string | null;
+  serverName?: string;
+  channelId: string | null;
+  channelName?: string;
+  canBroadcast: boolean;
+  groups: BroadcastGroup[];
 }
 
 export interface InitState {
@@ -240,8 +306,12 @@ export interface InitState {
   // Количество сохранённых сообщений по каналам: сервер хранит только хвост истории.
   messageCounts?: Record<string, number>;
   // Активный сервер подключения и все серверы, где состоит аккаунт.
-  server: { id: string; name: string } | null;
+  server: { id: string; name: string; domain?: string } | null;
   servers: ServerSummary[];
+  // Настройки уведомлений текущего аккаунта.
+  notifications?: NotificationPrefs;
+  // Голосовой канал, в котором сидит этот клиент, даже если открыт другой сервер.
+  voiceContext?: VoiceContext | null;
 }
 
 export interface TransportParams {
@@ -444,8 +514,14 @@ export interface AuthorizeGuestResult extends AckResult {
   password?: string;
 }
 
+export interface PingResult extends AckResult {
+  cooldownMs?: number;
+}
+
 export interface ServerActionResult extends AckResult {
   serverId?: string;
+  domain?: string;
+  url?: string;
 }
 
 export interface ServerToClientEvents {
@@ -460,11 +536,14 @@ export interface ServerToClientEvents {
   'chat:message': (message: ChatMessage) => void;
   'chat:deleted': (payload: { channelId: string; messageId: string }) => void;
   'dm:message': (message: DirectMessage) => void;
+  'presence:ping': (payload: PresencePing) => void;
+  'notify:event': (event: NotifyEvent) => void;
   'voice:transports': (payload: { send: TransportParams; recv: TransportParams }) => void;
   'voice:newConsumer': (consumer: ConsumerParams) => void;
   'voice:consumerClosed': (payload: { consumerId: string }) => void;
   'voice:activeSpeakers': (speakers: SpeakerInfo[]) => void;
   'voice:audience': (payload: { sessions: string[] }) => void;
+  'voice:context': (context: VoiceContext) => void;
   'voice:kicked': (payload: { channelName: string; byName: string }) => void;
   'voice:moved': (payload: { channelId: string; channelName: string; byName: string }) => void;
   'voice:joinFailed': (payload: { message: string }) => void;
@@ -481,8 +560,14 @@ export interface ClientToServerEvents {
     payload: { serverId: string },
     ack?: (res: AckResult) => void,
   ) => void;
+  // Вход общим администратором на сервер другой площадки: возвращает ссылку
+  // со временным билетом, открываемую в новой вкладке.
+  'server:enter': (
+    payload: { serverId?: string; domain?: string },
+    ack?: (res: ServerActionResult) => void,
+  ) => void;
   'server:create': (
-    payload: { name: string },
+    payload: { name: string; standalone?: boolean; slug?: string },
     ack?: (res: ServerActionResult) => void,
   ) => void;
   'server:join': (
@@ -506,6 +591,12 @@ export interface ClientToServerEvents {
   'dm:history': (
     payload: { userId: string },
     ack?: (res: DmHistoryResult) => void,
+  ) => void;
+  'dm:read': (payload: { userId: string }) => void;
+  'presence:ping': (ack?: (res: PingResult) => void) => void;
+  'notify:set': (
+    payload: Partial<NotificationPrefs>,
+    ack?: (res: AckResult & { notifications?: NotificationPrefs }) => void,
   ) => void;
   'channel:unlock': (
     payload: { channelId: string; password: string },
@@ -531,6 +622,10 @@ export interface ClientToServerEvents {
   'voice:setDeafened': (payload: { deafened: boolean }) => void;
   'voice:setBroadcast': (
     payload: { all: boolean; groupIds: string[] },
+    ack?: (res: AckResult) => void,
+  ) => void;
+  'voice:setBroadcastSound': (
+    payload: { enabled: boolean },
     ack?: (res: AckResult) => void,
   ) => void;
   'mod:serverMute': (

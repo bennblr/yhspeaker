@@ -68,6 +68,17 @@ export function slugifyHostLabel(raw: string): string {
     .replace(/-+$/g, '');
 }
 
+// Базовый домен (последние две метки), под которым можно выдавать поддомены.
+export function baseDomainFor(domains: string[], publicHost?: string): string {
+  const candidates = domains.filter((domain) => domain && (!publicHost || domain !== publicHost));
+  if (publicHost) candidates.push(publicHost);
+  for (const domain of candidates) {
+    const labels = domain.split('.').filter(Boolean);
+    if (labels.length >= 2) return labels.slice(-2).join('.');
+  }
+  return '';
+}
+
 export function normalizeHostHeader(raw: string | undefined): string {
   if (!raw) return '';
   let value = raw.trim().toLowerCase();

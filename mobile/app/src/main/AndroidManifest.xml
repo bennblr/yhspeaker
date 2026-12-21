@@ -54,6 +54,7 @@
             android:theme="@style/Theme.La2speak.Transparent">
             <intent-filter>
                 <action android:name="ru.la2speak.mobile.OPEN_DM" />
+                <action android:name="ru.la2speak.mobile.OPEN_CHANNEL" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>

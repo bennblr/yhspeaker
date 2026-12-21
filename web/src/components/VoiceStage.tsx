@@ -31,6 +31,7 @@ import {
   leaveVoice,
   joinVoice,
   openScreenViewer,
+  setBroadcastSound,
   stopBroadcast,
   toggleBroadcastAll,
   toggleBroadcastGroup,
@@ -59,11 +60,16 @@ function ParticipantTile({
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const groups = useApp((state) => state.broadcastGroups);
+  const voiceContext = useApp((state) => state.voiceContext);
   const roles = useApp((state) => state.roles);
   const localMuted = useApp((state) => state.localMuted.includes(user.id));
   const volume = useApp((state) => state.userVolumes[user.id] ?? 1);
   const toggleLocalMute = useApp((state) => state.toggleLocalMute);
   const primary = user.role === 'member' ? primaryRole(user, roles) : null;
+  const audienceGroups =
+    voiceContext?.serverId && user.voiceServerId === voiceContext.serverId
+      ? voiceContext.groups
+      : groups;
 
   return (
     <div
@@ -76,7 +82,7 @@ function ParticipantTile({
         {user.broadcasting && (
           <span
             className="flex items-center gap-1 rounded-full bg-ok/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-ok"
-            title={`Эфир: ${broadcastAudience(user, groups)}`}
+            title={`Эфир: ${broadcastAudience(user, audienceGroups)}`}
           >
             <Radio className="h-2.5 w-2.5" /> эфир
             {user.broadcastPriority && (
@@ -155,6 +161,11 @@ function ParticipantTile({
             <MicOff className="h-3.5 w-3.5 text-danger" />
           </span>
         )}
+        {user.broadcasting && user.broadcastSilent && (
+          <span title="Звук вещания выключен">
+            <VolumeX className="h-3.5 w-3.5 text-danger/80" />
+          </span>
+        )}
         {!user.serverMuted && user.muted && (
           <span title="Микрофон выключен">
             <MicOff className="h-3.5 w-3.5" />
@@ -212,14 +223,20 @@ function broadcastAudience(user: OnlineUser, groups: BroadcastGroup[]): string {
     if (names.length === 0) return 'без слушателей';
     return names.length === 1 ? `группа ${names[0]}` : `группы ${names.join(', ')}`;
   })();
-  return user.broadcastPriority ? `${audience} · приоритет` : audience;
+  const audienceText = user.broadcastPriority ? `${audience} · приоритет` : audience;
+  return user.broadcastSilent ? `${audienceText} · без звука` : audienceText;
 }
 
 export function BroadcastBanner() {
   const users = useApp((state) => state.users);
   const me = useApp((state) => state.me);
   const groups = useApp((state) => state.broadcastGroups);
+  const voiceContext = useApp((state) => state.voiceContext);
   const broadcasters = users.filter((user) => user.broadcasting);
+  const groupsFor = (user: OnlineUser): BroadcastGroup[] =>
+    voiceContext?.serverId && user.voiceServerId === voiceContext.serverId
+      ? voiceContext.groups
+      : groups;
 
   if (broadcasters.length === 0) return null;
   const self = broadcasters.find((user) => user.id === me?.id);
@@ -235,7 +252,7 @@ export function BroadcastBanner() {
       <div className="min-w-0 flex-1 text-xs text-slate-300">
         {self && (
           <span className="font-semibold text-ok">
-            Вы вещаете: {broadcastAudience(self, groups)}
+            Вы вещаете: {broadcastAudience(self, groupsFor(self))}
           </span>
         )}
         {self && others.length > 0 && <span className="mx-1.5 text-muted">·</span>}
@@ -245,14 +262,47 @@ export function BroadcastBanner() {
               {others.map((user) => user.displayName).join(', ')}
             </span>{' '}
             {others.length === 1 ? 'вещает' : 'вещают'}:{' '}
-            {others.map((user) => broadcastAudience(user, groups)).join('; ')}
+            {others.map((user) => broadcastAudience(user, groupsFor(user))).join('; ')}
           </span>
         )}
       </div>
       {self && (
-        <button className="btn-ghost h-7 px-2.5 text-xs" onClick={stopBroadcast}>
-          Остановить
-        </button>
+        <>
+          <span
+            className={cn(
+              'hidden text-[11px] sm:inline',
+              self.broadcastSilent ? 'text-danger/90' : 'text-ok/90',
+            )}
+          >
+            {self.broadcastSilent ? 'звук выключен' : 'звук передаётся'}
+          </span>
+          <button
+            type="button"
+            aria-pressed={!self.broadcastSilent}
+            className={cn(
+              'btn-ghost h-7 px-2.5 text-xs',
+              self.broadcastSilent
+                ? 'border-danger/40 bg-danger/10 text-danger'
+                : 'border-ok/30 text-ok',
+            )}
+            onClick={() => setBroadcastSound(Boolean(self.broadcastSilent))}
+            title={
+              self.broadcastSilent
+                ? 'Включить передачу звука в эфир'
+                : 'Выключить передачу звука, не останавливая эфир'
+            }
+          >
+            {self.broadcastSilent ? (
+              <VolumeX className="h-3.5 w-3.5" />
+            ) : (
+              <Volume2 className="h-3.5 w-3.5" />
+            )}
+            {self.broadcastSilent ? 'Включить звук' : 'Выключить звук'}
+          </button>
+          <button className="btn-ghost h-7 px-2.5 text-xs" onClick={stopBroadcast}>
+            Остановить
+          </button>
+        </>
       )}
     </div>
   );

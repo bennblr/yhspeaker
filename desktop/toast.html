@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'unsafe-inline'; script-src 'self'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LA2Speak — уведомление</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --accent: #6c7cff;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: transparent;
+      }
+
+      body {
+        font-family: "Segoe UI", system-ui, sans-serif;
+        color: #e7eaf3;
+        -webkit-user-select: none;
+        user-select: none;
+        padding: 8px;
+      }
+
+      .card {
+        position: relative;
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        height: 100%;
+        padding: 12px 14px 14px;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 14px;
+        background: linear-gradient(160deg, rgba(24, 29, 43, 0.98), rgba(13, 16, 25, 0.98));
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+        cursor: pointer;
+        overflow: hidden;
+        animation: pop 180ms ease-out;
+      }
+
+      .card:hover {
+        border-color: rgba(108, 124, 255, 0.55);
+      }
+
+      @keyframes pop {
+        from {
+          opacity: 0;
+          transform: translateY(10px) scale(0.98);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0) scale(1);
+        }
+      }
+
+      .icon {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 36px;
+        height: 36px;
+        flex: 0 0 auto;
+        border-radius: 10px;
+        font-size: 17px;
+        font-weight: 700;
+        color: #fff;
+        background: linear-gradient(135deg, #6c7cff, #8b5cf6);
+      }
+
+      .icon.mention {
+        background: linear-gradient(135deg, #f59e0b, #f97316);
+      }
+
+      .icon.channel {
+        background: linear-gradient(135deg, #0ea5e9, #2563eb);
+      }
+
+      .content {
+        min-width: 0;
+        flex: 1;
+      }
+
+      .title {
+        overflow: hidden;
+        font-size: 13px;
+        font-weight: 600;
+        color: #f3f5fb;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .body {
+        display: -webkit-box;
+        margin-top: 2px;
+        overflow: hidden;
+        font-size: 12px;
+        line-height: 1.4;
+        color: #aab4cb;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        word-break: break-word;
+      }
+
+      .hint {
+        margin-top: 4px;
+        font-size: 10px;
+        color: #6f7a93;
+      }
+
+      .progress {
+        position: absolute;
+        left: 0;
+        bottom: 0;
+        height: 2px;
+        width: 100%;
+        background: var(--accent);
+        transform-origin: left center;
+        opacity: 0.75;
+      }
+
+      @keyframes shrink {
+        from {
+          transform: scaleX(1);
+        }
+        to {
+          transform: scaleX(0);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card" id="card">
+      <div class="icon" id="icon">✉</div>
+      <div class="content">
+        <div class="title" id="title"></div>
+        <div class="body" id="body"></div>
+        <div class="hint">Нажмите, чтобы открыть</div>
+      </div>
+      <div class="progress" id="progress"></div>
+    </div>
+    <script src="toast.js"></script>
+  </body>
+</html>

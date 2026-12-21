@@ -1,4 +1,5 @@
 import { useApp } from './store';
+import { api } from './api';
 import { getSocket, disconnectSocket } from './socket';
 import { voice } from './voice';
 import { desktop } from './desktop';
@@ -6,7 +7,29 @@ import { openScreenSharePicker } from './screenPicker';
 import { forgetPushOnLogout } from './push';
 import { forgetFcmOnLogout } from './mobile';
 import type { MicSettings } from './settings';
-import { hasPermission, type Channel, type DmCandidate, type OnlineUser } from '@tsds/shared';
+import {
+  hasPermission,
+  type BroadcastGroup,
+  type Channel,
+  type DmCandidate,
+  type NotificationPrefs,
+  type OnlineUser,
+  type PingResult,
+} from '@tsds/shared';
+
+type AppSnapshot = ReturnType<typeof useApp.getState>;
+
+// Права вещания и группы слушателей относятся к голосовому серверу,
+// даже если сейчас открыт другой сервер.
+export function canBroadcastNow(state: AppSnapshot = useApp.getState()): boolean {
+  return state.voiceContext?.serverId
+    ? state.voiceContext.canBroadcast
+    : hasPermission(state.me, state.roles, 'broadcast');
+}
+
+export function broadcastGroupsNow(state: AppSnapshot = useApp.getState()): BroadcastGroup[] {
+  return state.voiceContext?.serverId ? state.voiceContext.groups : state.broadcastGroups;
+}
 
 export function toast(type: 'ok' | 'error' | 'info', text: string): void {
   useApp.getState().pushToast(type, text);
@@ -17,6 +40,7 @@ export function loginWithToken(token: string): void {
 }
 
 export function logout(): void {
+  void api.logout().catch(() => undefined);
   forgetPushOnLogout(useApp.getState().token);
   forgetFcmOnLogout(useApp.getState().token);
   getSocket()?.disconnect();
@@ -128,7 +152,7 @@ export function setBroadcastTargets(targets: BroadcastState, successText?: strin
   const state = useApp.getState();
   const socket = getSocket();
   if (!socket) return;
-  if (!hasPermission(state.me, state.roles, 'broadcast')) {
+  if (!canBroadcastNow(state)) {
     toast('error', 'Недостаточно прав для вещания во все каналы');
     return;
   }
@@ -169,7 +193,7 @@ export function toggleBroadcastGroup(groupId: string, priority: boolean): void {
   const state = useApp.getState();
   const me = state.me;
   if (!me) return;
-  const group = state.broadcastGroups.find((item) => item.id === groupId);
+  const group = broadcastGroupsNow(state).find((item) => item.id === groupId);
   if (!group) return;
   const active = me.broadcastGroupIds.includes(groupId) && me.broadcastPriority === priority;
   const groupIds = active
@@ -190,6 +214,14 @@ export function stopBroadcast(): void {
   setBroadcastTargets({ all: false, groupIds: [], priority: false }, 'Вещание остановлено');
 }
 
+export function setBroadcastSound(enabled: boolean): void {
+  const socket = getSocket();
+  if (!socket) return;
+  socket.emit('voice:setBroadcastSound', { enabled }, (result) => {
+    if (!result.ok) toast('error', result.error ?? 'Не удалось переключить звук вещания');
+  });
+}
+
 // Режим удержания: запоминаем состояние до нажатия и возвращаем его,
 // когда все удерживаемые клавиши отпущены.
 let broadcastHold: BroadcastState | null = null;
@@ -203,7 +235,7 @@ export function startBroadcastHold(target: string, priority: boolean): void {
   const state = useApp.getState();
   const me = state.me;
   if (!me || !state.voice.channelId) return;
-  if (!hasPermission(state.me, state.roles, 'broadcast')) return;
+  if (!canBroadcastNow(state)) return;
   const key = holdKey(target, priority);
   if (heldBroadcastTargets.has(key)) return;
   if (heldBroadcastTargets.size === 0) {
@@ -292,17 +324,64 @@ export function loadDmHistory(peerId: string): void {
 export function openDirectChat(
   peer: Pick<OnlineUser, 'id' | 'displayName' | 'label' | 'role'>,
 ): void {
-  useApp.getState().setDmPeer({
+  const participant = {
     id: peer.id,
     displayName: peer.displayName,
     label: peer.label,
     role: peer.role,
-  });
+  };
+  useApp.getState().openDm(participant);
+  markDmRead(peer.id);
   loadDmHistory(peer.id);
 }
 
+// Возврат из переписки к списку чатов на телефоне: экран личных чатов остаётся открыт.
 export function closeDirectChat(): void {
   useApp.getState().setDmPeer(null);
+}
+
+export function openDmScreen(): void {
+  useApp.getState().openDm(null);
+  refreshDmConversations();
+}
+
+export function closeDmScreen(): void {
+  useApp.getState().closeDm();
+}
+
+export function markDmRead(peerId: string): void {
+  useApp.getState().markDmRead(peerId);
+  const socket = getSocket();
+  if (socket?.connected) socket.emit('dm:read', { userId: peerId });
+}
+
+export function updateNotificationPrefs(patch: Partial<NotificationPrefs>): void {
+  const state = useApp.getState();
+  const previous = state.notifications;
+  state.setNotifications(patch);
+  const socket = getSocket();
+  if (!socket?.connected) return;
+  socket.emit('notify:set', patch, (result) => {
+    if (result.ok && result.notifications) {
+      useApp.getState().setNotifications(result.notifications);
+      return;
+    }
+    useApp.getState().setNotifications(previous);
+    toast('error', result.error ?? 'Не удалось сохранить настройки уведомлений');
+  });
+}
+
+export function pingOnline(onResult?: (result: PingResult) => void): void {
+  const socket = getSocket();
+  if (!socket?.connected) {
+    toast('error', 'Нет соединения с сервером');
+    onResult?.({ ok: false });
+    return;
+  }
+  socket.emit('presence:ping', (result) => {
+    if (!result.ok) toast('error', result.error ?? 'Не удалось подать сигнал');
+    onResult?.(result);
+  });
 }
 
 export function sendDirectMessage(peerId: string, text: string): void {

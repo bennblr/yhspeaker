@@ -30,6 +30,9 @@
       "overlay.html",
       "overlay.js",
       "overlay-preload.js",
+      "toast.html",
+      "toast.js",
+      "toast-preload.js",
       "build/icon.png",
       "build/tray/*.png"
     ],

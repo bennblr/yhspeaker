@@ -25,7 +25,7 @@ import { MAX_DISPLAY_NAME } from '@tsds/shared';
 import { Modal } from './Modal';
 import { Avatar } from './Avatar';
 import { useApp } from '../lib/store';
-import { updateSettings, toast } from '../lib/actions';
+import { updateSettings, updateNotificationPrefs, toast } from '../lib/actions';
 import { api } from '../lib/api';
 import {
   acceleratorFromEvent,
@@ -319,8 +319,12 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const settings = useApp((state) => state.settings);
   const token = useApp((state) => state.token);
   const me = useApp((state) => state.me);
+  const notifications = useApp((state) => state.notifications);
   const broadcastGroups = useApp((state) => state.broadcastGroups);
-  const canBroadcast = useCan('broadcast');
+  const voiceContext = useApp((state) => state.voiceContext);
+  const canBroadcastRole = useCan('broadcast');
+  const canBroadcast = voiceContext?.serverId ? voiceContext.canBroadcast : canBroadcastRole;
+  const broadcastGroupsForKeys = voiceContext?.serverId ? voiceContext.groups : broadcastGroups;
   // Удержание для вещания появилось в клиенте 1.0.6; старые сборки умеют
   // только переключение, поэтому вариант просто недоступен.
   const broadcastPttSupported = !desktop || Boolean(desktop.onBroadcastState);
@@ -725,7 +729,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
   const broadcastTargets: KeyTarget[] = [
     { id: 'all', owner: 'broadcast', name: 'Все каналы', value: settings.broadcastKeys.all },
-    ...broadcastGroups.map((group) => ({
+    ...broadcastGroupsForKeys.map((group) => ({
       id: group.id,
       owner: 'broadcast' as const,
       name: group.name,
@@ -734,7 +738,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   ];
   const priorityTargets: KeyTarget[] = [
     { id: 'all', owner: 'priority', name: 'Все каналы', value: settings.priorityKeys.all },
-    ...broadcastGroups.map((group) => ({
+    ...broadcastGroupsForKeys.map((group) => ({
       id: group.id,
       owner: 'priority' as const,
       name: group.name,
@@ -1203,23 +1207,49 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           </div>
         </Section>
 
-        {!desktop && !mobile && (
-          <Section icon={Bell} title="Уведомления">
-            {!pushStatus ? (
-              <p className="text-[11px] text-muted">Проверяем поддержку уведомлений…</p>
-            ) : pushStatus.kind === 'ready' ? (
-              <Toggle
-                checked={pushStatus.enabled}
-                disabled={pushBusy}
-                onChange={(value) => void togglePushNotifications(value)}
-                title="Уведомления о личных сообщениях"
-                description="Когда приходит сообщение в личный чат, телефон показывает уведомление — даже если приложение закрыто. На iPhone работает только в приложении с экрана «Домой»."
-              />
-            ) : (
-              <p className="text-[11px] leading-relaxed text-muted">{pushStatus.hint}</p>
+        <Section icon={Bell} title="Уведомления">
+          <div className="space-y-2">
+            <p className="text-[11px] leading-relaxed text-muted">
+              Что показывать, когда вы не смотрите на этот чат: всплывающие уведомления
+              в приложении и на телефоне.
+            </p>
+            <Toggle
+              checked={notifications.direct}
+              onChange={(value) => updateNotificationPrefs({ direct: value })}
+              title="Личные сообщения"
+              description="Сообщения в личных чатах."
+            />
+            <Toggle
+              checked={notifications.mentions}
+              onChange={(value) => updateNotificationPrefs({ mentions: value })}
+              title="Упоминания @ник"
+              description="Когда вас упоминают в любом канале сервера."
+            />
+            <Toggle
+              checked={notifications.allMessages}
+              onChange={(value) => updateNotificationPrefs({ allMessages: value })}
+              title="Все сообщения каналов"
+              description="Каждое новое сообщение в текстовых каналах — может быть шумно."
+            />
+            {!desktop && !mobile && (
+              <div className="border-t border-line pt-2">
+                {!pushStatus ? (
+                  <p className="text-[11px] text-muted">Проверяем поддержку уведомлений…</p>
+                ) : pushStatus.kind === 'ready' ? (
+                  <Toggle
+                    checked={pushStatus.enabled}
+                    disabled={pushBusy}
+                    onChange={(value) => void togglePushNotifications(value)}
+                    title="Push-уведомления при закрытом приложении"
+                    description="Когда приложение закрыто, телефон или компьютер показывает уведомление. На iPhone работает только в приложении с экрана «Домой»."
+                  />
+                ) : (
+                  <p className="text-[11px] leading-relaxed text-muted">{pushStatus.hint}</p>
+                )}
+              </div>
             )}
-          </Section>
-        )}
+          </div>
+        </Section>
 
         {mobile && (
           <Section icon={Smartphone} title="Мобильное приложение">
@@ -1426,6 +1456,12 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
               title="Выход из голосового канала"
               description="Короткий сигнал, когда участник выходит из канала или отключается."
             />
+            <Toggle
+              checked={settings.soundPing}
+              onChange={(value) => updateSettings({ soundPing: value })}
+              title="Звуковой сигнал всем в сети"
+              description="Двойной сигнал, когда кто-то подаёт звуковой сигнал участникам сервера."
+            />
           </div>
         </Section>
 
@@ -1489,7 +1525,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                   </div>
                 ))}
               </div>
-              {broadcastGroups.length === 0 && (
+              {broadcastGroupsForKeys.length === 0 && (
                 <p className="text-[11px] leading-relaxed text-muted">
                   Группы слушателей создаются в управлении сервером → «Группы».
                 </p>

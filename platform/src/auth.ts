@@ -7,16 +7,13 @@ interface PlatformTokenPayload {
 }
 
 export class PlatformAuth {
-  constructor(
-    private readonly secret: string,
-    private readonly adminLogin: string,
-  ) {}
+  constructor(private readonly secret: string) {}
 
-  sign(): string {
+  sign(login: string): string {
     const payload: PlatformTokenPayload = {
       sub: 'platform-admin',
       kind: 'platform',
-      login: this.adminLogin,
+      login,
     };
     return jwt.sign(payload, this.secret, { expiresIn: '7d' } as jwt.SignOptions);
   }
@@ -25,7 +22,7 @@ export class PlatformAuth {
     try {
       const payload = jwt.verify(token, this.secret) as PlatformTokenPayload;
       if (payload.kind !== 'platform' || payload.sub !== 'platform-admin') return null;
-      if (payload.login !== this.adminLogin) return null;
+      if (typeof payload.login !== 'string' || !payload.login) return null;
       return payload.login;
     } catch {
       return null;

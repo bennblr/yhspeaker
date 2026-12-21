@@ -31,6 +31,8 @@ class WebAppActivity : AppCompatActivity() {
     private lateinit var serverUrl: String
     private var pageReady = false
     private var pendingDm: String? = null
+    private var pendingChannelId: String? = null
+    private var pendingChannelServerId: String? = null
     private var pendingAudioPermission: PermissionRequest? = null
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
 
@@ -68,7 +70,14 @@ class WebAppActivity : AppCompatActivity() {
         serverUrl = resolved
         AppPrefs.setServer(this, serverUrl)
         intent.getStringExtra(EXTRA_DM)?.let { AppPrefs.setPendingDm(this, it) }
+        intent.getStringExtra(EXTRA_CHANNEL)?.let {
+            AppPrefs.setPendingChannel(this, it, intent.getStringExtra(EXTRA_SERVER_ID))
+        }
         pendingDm = AppPrefs.takePendingDm(this)
+        AppPrefs.takePendingChannel(this)?.let { (channelId, serverId) ->
+            pendingChannelId = channelId
+            pendingChannelServerId = serverId
+        }
 
         webView = WebView(this)
         webView.setBackgroundColor(ContextCompat.getColor(this, R.color.bg))
@@ -124,13 +133,19 @@ class WebAppActivity : AppCompatActivity() {
         setIntent(intent)
         intent.getStringExtra(EXTRA_DM)?.let {
             pendingDm = it
-            deliverPendingDm()
+            deliverPendingRoutes()
+        }
+        intent.getStringExtra(EXTRA_CHANNEL)?.let {
+            pendingChannelId = it
+            pendingChannelServerId = intent.getStringExtra(EXTRA_SERVER_ID)
+            deliverPendingRoutes()
         }
         if (pageReady) NativeEvents.emit("resume")
     }
 
     override fun onDestroy() {
         pendingDm?.let { AppPrefs.setPendingDm(this, it) }
+        pendingChannelId?.let { AppPrefs.setPendingChannel(this, it, pendingChannelServerId) }
         if (::webView.isInitialized) {
             NativeEvents.detach(webView)
             // Без Activity нет и страницы с WebRTC: звонок продолжать некому.
@@ -153,7 +168,7 @@ class WebAppActivity : AppCompatActivity() {
         when (command.optString("type")) {
             "ready" -> {
                 pageReady = true
-                deliverPendingDm()
+                deliverPendingRoutes()
                 sendPushToken()
             }
             "call-state" -> {
@@ -197,11 +212,19 @@ class WebAppActivity : AppCompatActivity() {
         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    private fun deliverPendingDm() {
+    private fun deliverPendingRoutes() {
         if (!pageReady) return
-        val userId = pendingDm ?: return
-        pendingDm = null
-        NativeEvents.emit("open-dm", JSONObject().put("userId", userId))
+        pendingDm?.let { userId ->
+            pendingDm = null
+            NativeEvents.emit("open-dm", JSONObject().put("userId", userId))
+        }
+        pendingChannelId?.let { channelId ->
+            pendingChannelId = null
+            val payload = JSONObject().put("channelId", channelId)
+            pendingChannelServerId?.let { payload.put("serverId", it) }
+            pendingChannelServerId = null
+            NativeEvents.emit("open-channel", payload)
+        }
     }
 
     private fun openExternal(value: String) {

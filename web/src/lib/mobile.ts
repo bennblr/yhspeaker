@@ -17,6 +17,7 @@ export type MobileEvent =
   | { type: 'mic-toggle' }
   | { type: 'voice-leave' }
   | { type: 'open-dm'; userId: string }
+  | { type: 'open-channel'; channelId: string; serverId?: string }
   | { type: 'push-token'; token: string }
   | { type: 'resume' }
   | { type: 'pause' }

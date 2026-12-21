@@ -12,6 +12,7 @@ import androidx.core.app.NotificationCompat
 object NotificationHelper {
     const val CHANNEL_VOICE = "voice"
     const val CHANNEL_DM = "dm"
+    const val CHANNEL_MESSAGES = "messages"
     const val VOICE_NOTIFICATION_ID = 4101
 
     private fun pendingFlags(): Int =
@@ -37,7 +38,16 @@ object NotificationHelper {
             enableVibration(true)
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
-        manager.createNotificationChannels(listOf(voice, dm))
+        val messages = NotificationChannel(
+            CHANNEL_MESSAGES,
+            "Сообщения каналов",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Упоминания и новые сообщения в каналах"
+            enableVibration(true)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        }
+        manager.createNotificationChannels(listOf(voice, dm, messages))
     }
 
     // Уведомление foreground-службы видно и на заблокированном экране: по нему
@@ -94,22 +104,44 @@ object NotificationHelper {
             .build()
     }
 
-    fun showDirectMessage(context: Context, userId: String, title: String, body: String) {
+    fun showMessageNotification(
+        context: Context,
+        type: String,
+        userId: String,
+        channelId: String,
+        serverId: String,
+        title: String,
+        body: String,
+    ) {
         ensureChannels(context)
+        val isDm = type == "dm"
         val intent = Intent(context, PushRouterActivity::class.java)
-            .setAction(PushRouterActivity.ACTION_OPEN_DM)
-            .putExtra(EXTRA_DM, userId)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val pending = PendingIntent.getActivity(
-            context,
-            100 + (userId.hashCode() and 0x7fff),
-            intent,
-            pendingFlags(),
-        )
+        if (isDm) {
+            intent
+                .setAction(PushRouterActivity.ACTION_OPEN_DM)
+                .putExtra(EXTRA_DM, userId)
+        } else {
+            intent
+                .setAction(PushRouterActivity.ACTION_OPEN_CHANNEL)
+                .putExtra(EXTRA_CHANNEL, channelId)
+            if (serverId.isNotEmpty()) intent.putExtra(EXTRA_SERVER_ID, serverId)
+        }
+        val key = if (isDm) userId else channelId
+        val requestCode = if (isDm) {
+            100 + (userId.hashCode() and 0x7fff)
+        } else {
+            200 + (channelId.hashCode() and 0x7fff)
+        }
+        val pending = PendingIntent.getActivity(context, requestCode, intent, pendingFlags())
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_DM)
+        val fallbackTitle = if (isDm) "Новое сообщение" else "Сообщение в канале"
+        val notification = NotificationCompat.Builder(
+            context,
+            if (isDm) CHANNEL_DM else CHANNEL_MESSAGES,
+        )
             .setSmallIcon(R.drawable.ic_stat_la2speak)
-            .setContentTitle(title.ifBlank { "Новое сообщение" })
+            .setContentTitle(title.ifBlank { fallbackTitle })
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(pending)
@@ -119,7 +151,8 @@ object NotificationHelper {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .build()
 
-        val id = 1000 + (userId.ifEmpty { title }.hashCode() and 0x7fff)
+        val base = if (isDm) 1000 else 2000
+        val id = base + (key.ifEmpty { title }.hashCode() and 0x7fff)
         context.getSystemService(NotificationManager::class.java).notify(id, notification)
     }
 

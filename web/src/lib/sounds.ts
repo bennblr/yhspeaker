@@ -2,7 +2,7 @@ import { useApp } from './store';
 
 // Короткие синтезированные сигналы: не нужны аудиофайлы, и их нельзя
 // «не догрузить». Контекст создаём лениво и будим по первому жесту.
-export type SoundCue = 'connectionLost' | 'channelJoin' | 'channelLeave';
+export type SoundCue = 'connectionLost' | 'channelJoin' | 'channelLeave' | 'ping';
 
 let context: AudioContext | null = null;
 let lastCue: SoundCue | null = null;
@@ -24,6 +24,7 @@ function enabled(cue: SoundCue): boolean {
   const settings = useApp.getState().settings;
   if (cue === 'connectionLost') return settings.soundConnectionLost;
   if (cue === 'channelJoin') return settings.soundChannelJoin;
+  if (cue === 'ping') return settings.soundPing;
   return settings.soundChannelLeave;
 }
 
@@ -66,6 +67,12 @@ export function playSound(cue: SoundCue): void {
   } else if (cue === 'channelLeave') {
     tone(ctx, 659, start, 0.09, 0.06);
     tone(ctx, 440, start + 0.085, 0.11, 0.055);
+  } else if (cue === 'ping') {
+    // Двойной восходящий сигнал: заметен, даже если приложение свёрнуто.
+    tone(ctx, 880, start, 0.16, 0.1);
+    tone(ctx, 1318.5, start + 0.14, 0.22, 0.095);
+    tone(ctx, 880, start + 0.44, 0.16, 0.1);
+    tone(ctx, 1318.5, start + 0.58, 0.34, 0.095);
   } else {
     tone(ctx, 440, start, 0.12, 0.08, 'triangle');
     tone(ctx, 330, start + 0.13, 0.12, 0.075, 'triangle');

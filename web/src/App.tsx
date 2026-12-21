@@ -4,7 +4,8 @@ import { AuthScreen } from './components/AuthScreen';
 import { Sidebar } from './components/Sidebar';
 import { ServerRail } from './components/ServerRail';
 import { ChannelView } from './components/ChannelView';
-import { DirectChat } from './components/DirectChat';
+import { AndroidDownloadBanner } from './components/AndroidDownloadBanner';
+import { DmWorkspace } from './components/DmWorkspace';
 import { SettingsModal } from './components/SettingsModal';
 import { AdminModal } from './components/AdminModal';
 import { ChannelPasswordModal } from './components/ChannelPasswordModal';
@@ -21,13 +22,19 @@ import { describeDevice } from './lib/device';
 import { voice } from './lib/voice';
 import { preloadNoiseSuppressor } from './lib/micGate';
 import {
+  broadcastGroupsNow,
+  canBroadcastNow,
   endBroadcastHold,
+  leaveVoice,
   loadDmHistory,
   loadDmParticipants,
+  loginWithToken,
   logout,
+  markDmRead,
   openDirectChat,
   refreshDmConversations,
   releaseBroadcastHolds,
+  selectChannel,
   startBroadcastHold,
   toast,
   toggleBroadcastAll,
@@ -39,7 +46,7 @@ import {
   syncFcmToken,
   syncStoredFcmToken,
 } from './lib/mobile';
-import { desktop, type BroadcastBinding } from './lib/desktop';
+import { desktop, type BroadcastBinding, type DesktopNotifyRoute } from './lib/desktop';
 import {
   isGlobalAccelerator,
   matchesPointerKey,
@@ -165,6 +172,8 @@ export function App() {
   const token = useApp((state) => state.token);
   const tokenRef = useRef(token);
   const pendingDmRef = useRef<string | null>(null);
+  const pendingChannelRef = useRef<{ channelId: string; serverId?: string } | null>(null);
+  const routeNotificationRef = useRef<(route: DesktopNotifyRoute) => void>(() => undefined);
   // Участники канала до обновления списка — чтобы отличить вход и выход.
   const prevUsersRef = useRef<OnlineUser[]>([]);
   const sessionEndedRef = useRef(false);
@@ -175,6 +184,7 @@ export function App() {
   const channels = useApp((state) => state.channels);
   const activeChannelId = useApp((state) => state.activeChannelId);
   const dmPeer = useApp((state) => state.dmPeer);
+  const dmOpen = useApp((state) => state.dmOpen);
   const unlockedChannels = useApp((state) => state.unlockedChannels);
   const settings = useApp((state) => state.settings);
   const voiceChannelId = useApp((state) => state.voice.channelId);
@@ -182,13 +192,45 @@ export function App() {
   const appConfig = useApp((state) => state.config);
   const roles = useApp((state) => state.roles);
   const broadcastGroups = useApp((state) => state.broadcastGroups);
+  const voiceContext = useApp((state) => state.voiceContext);
+  const serverId = useApp((state) => state.serverId);
   const workspaceName = useApp((state) => state.serverName);
   const canManageChannels = hasPermission(me, roles, 'channels');
-  const canBroadcast = hasPermission(me, roles, 'broadcast');
+  const canBroadcast = voiceContext?.serverId
+    ? voiceContext.canBroadcast
+    : hasPermission(me, roles, 'broadcast');
+  const broadcastGroupsForKeys = voiceContext?.serverId
+    ? voiceContext.groups
+    : broadcastGroups;
 
   useEffect(() => {
     tokenRef.current = token;
   }, [token]);
+
+  routeNotificationRef.current = (route) => {
+    if (route.type === 'dm' && route.userId) {
+      openDmByUserId(route.userId);
+      return;
+    }
+    if (!route.channelId) return;
+    const state = useApp.getState();
+    if (route.serverId && state.serverId && state.serverId !== route.serverId) {
+      pendingChannelRef.current = { channelId: route.channelId, serverId: route.serverId };
+      const socket = getSocket();
+      if (socket?.connected) {
+        socket.emit('server:select', { serverId: route.serverId }, (result) => {
+          if (!result.ok) pendingChannelRef.current = null;
+        });
+      }
+      return;
+    }
+    if (state.channels.some((channel) => channel.id === route.channelId)) {
+      selectChannel(route.channelId);
+      return;
+    }
+    // Список каналов мог ещё не прийти — откроем после state:init.
+    pendingChannelRef.current = { channelId: route.channelId, serverId: route.serverId };
+  };
 
   // Модель шумоподавления весит ~23 МБ: греем её в простое, чтобы первое
   // подключение к голосовому каналу не ждало загрузку.
@@ -207,10 +249,30 @@ export function App() {
   const [serverConfig, setServerConfig] = useState<PublicServerConfig | null>(null);
   const [configError, setConfigError] = useState(false);
   const [configAttempt, setConfigAttempt] = useState(0);
+  const [sessionChecked, setSessionChecked] = useState(() => Boolean(useApp.getState().token));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [globalHotkeys, setGlobalHotkeys] = useState(Boolean(desktop));
+
+  // Общая сессия между поддоменами: если в localStorage токена нет,
+  // пробуем восстановить её из HttpOnly-cookie, выданной при входе.
+  useEffect(() => {
+    if (token || sessionChecked) return;
+    let cancelled = false;
+    api
+      .session()
+      .then(({ token: restored }) => {
+        if (!cancelled && restored) loginWithToken(restored);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setSessionChecked(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, sessionChecked]);
 
   const activeChannel = useMemo(() => {
     const current = channels.find((channel) => channel.id === activeChannelId);
@@ -289,6 +351,13 @@ export function App() {
         pendingDmRef.current = null;
         openDmByUserId(pendingDm);
       }
+      const pendingChannel = pendingChannelRef.current;
+      if (pendingChannel) {
+        pendingChannelRef.current = null;
+        if (useApp.getState().channels.some((channel) => channel.id === pendingChannel.channelId)) {
+          selectChannel(pendingChannel.channelId);
+        }
+      }
       // Переподключились после перезапуска сервера или обрыва сети — возвращаемся
       // в канал, где были. Если канал защищён паролем и сервер его уже не помнит,
       // join отклонится с сообщением, и пользователь войдёт вручную.
@@ -342,6 +411,10 @@ export function App() {
       useApp.getState().setServers(servers);
     });
 
+    socket.on('voice:context', (context) => {
+      useApp.getState().setVoiceContext(context);
+    });
+
     socket.on('config:update', (next: PublicServerConfig) => {
       setServerConfig(next);
     });
@@ -352,6 +425,63 @@ export function App() {
 
     socket.on('dm:message', (message) => {
       useApp.getState().addDmMessage(message);
+      const state = useApp.getState();
+      const incoming = message.from.id !== state.me?.id;
+      if (
+        incoming &&
+        state.dmOpen &&
+        state.dmPeer?.id === message.from.id &&
+        document.visibilityState === 'visible'
+      ) {
+        markDmRead(message.from.id);
+      }
+    });
+
+    socket.on('presence:ping', ({ from }) => {
+      playSound('ping');
+      toast('info', `${from.displayName} подаёт звуковой сигнал`);
+    });
+
+    socket.on('notify:event', (event) => {
+      const state = useApp.getState();
+      if (!state.me) return;
+      const focused = document.visibilityState === 'visible' && document.hasFocus();
+      if (event.type === 'dm') {
+        if (focused && state.dmOpen && state.dmPeer?.id === event.userId) return;
+      } else if (event.channelId) {
+        if (focused && !state.dmOpen && state.activeChannelId === event.channelId) return;
+      }
+      const route: DesktopNotifyRoute = {
+        type: event.type,
+        userId: event.userId,
+        channelId: event.channelId,
+        serverId: event.serverId,
+      };
+      if (desktop?.notify) {
+        desktop.notify({ ...route, title: event.title, body: event.body });
+        return;
+      }
+      if (!mobile && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        try {
+          const notification = new Notification(event.title, {
+            body: event.body,
+            icon: '/icons/icon-192.png',
+            tag:
+              event.type === 'dm'
+                ? `dm:${event.userId ?? ''}`
+                : `ch:${event.channelId ?? ''}`,
+          });
+          notification.onclick = () => {
+            window.focus();
+            notification.close();
+            routeNotificationRef.current(route);
+          };
+          return;
+        } catch {
+          /* уведомление браузера недоступно — покажем тост */
+        }
+      }
+      state.pushToast('info', `${event.title}: ${event.body}`);
     });
 
     socket.on('chat:deleted', ({ channelId, messageId }) => {
@@ -440,18 +570,35 @@ export function App() {
   }, [token]);
 
   // Клик по уведомлению при уже открытом приложении: service worker
-  // присылает идентификатор отправителя, показываем с ним переписку.
+  // присылает маршрут, открываем переписку или канал.
   useEffect(() => {
     if (!token) return undefined;
     const initial = pushNotificationTarget();
     if (initial) {
       window.history.replaceState(null, '', window.location.pathname);
-      pendingDmRef.current = initial;
+      if (initial.userId) pendingDmRef.current = initial.userId;
+      if (initial.channelId) {
+        pendingChannelRef.current = {
+          channelId: initial.channelId,
+          serverId: initial.serverId,
+        };
+      }
     }
     return listenPushMessages((message) => {
-      if (message.type === 'dm:open') openDmByUserId(message.userId);
+      if (message.type !== 'notify:open') return;
+      routeNotificationRef.current({
+        type: message.userId ? 'dm' : 'mention',
+        userId: message.userId,
+        channelId: message.channelId,
+        serverId: message.serverId,
+      });
     });
   }, [token]);
+
+  useEffect(() => {
+    if (!desktop?.onNotifyClick) return undefined;
+    return desktop.onNotifyClick((route) => routeNotificationRef.current(route));
+  }, []);
 
   // Android-приложение присылает токен FCM после входа и события службы:
   // кнопки в уведомлении голосового канала и переход к переписке.
@@ -468,6 +615,14 @@ export function App() {
       }
       if (event.type === 'open-dm') {
         openDmByUserId(event.userId);
+        return;
+      }
+      if (event.type === 'open-channel') {
+        routeNotificationRef.current({
+          type: 'mention',
+          channelId: event.channelId,
+          serverId: event.serverId,
+        });
         return;
       }
       if (event.type === 'push-token') {
@@ -650,7 +805,7 @@ export function App() {
             Number(broadcasters.has(b.sessionId)) - Number(broadcasters.has(a.sessionId)) ||
             a.name.localeCompare(b.name, 'ru'),
         );
-      return { channelName: channel?.name ?? '', participants };
+      return { channelName: channel?.name ?? state.voiceContext?.channelName ?? '', participants };
     };
 
     const push = () => desktop?.setOverlayState?.(build());
@@ -662,6 +817,7 @@ export function App() {
         state.speakingAll === prev.speakingAll &&
         state.audibleBroadcasters === prev.audibleBroadcasters &&
         state.voice === prev.voice &&
+        state.voiceContext === prev.voiceContext &&
         state.channels === prev.channels &&
         state.me === prev.me &&
         state.settings === prev.settings
@@ -676,7 +832,10 @@ export function App() {
     };
   }, []);
 
-  const voiceChannelName = channels.find((item) => item.id === voiceChannelId)?.name ?? '';
+  const voiceChannelName =
+    channels.find((item) => item.id === voiceChannelId)?.name ??
+    voiceContext?.channelName ??
+    '';
 
   useEffect(() => {
     const serverMuted = Boolean(me?.serverMuted);
@@ -734,7 +893,10 @@ export function App() {
       void desktop.setBroadcastKeys([]);
       return;
     }
-    const bindings: BroadcastBinding[] = collectBroadcastBindings(settings, broadcastGroups)
+    const bindings: BroadcastBinding[] = collectBroadcastBindings(
+      settings,
+      broadcastGroupsForKeys,
+    )
       .filter((binding) => isGlobalAccelerator(binding.accelerator))
       .map((binding) => ({
         target: desktopTarget(binding),
@@ -750,7 +912,7 @@ export function App() {
     settings.priorityKeys,
     settings.priorityMode,
     settings.pttKey,
-    broadcastGroups,
+    broadcastGroupsForKeys,
   ]);
 
   useEffect(() => {
@@ -765,7 +927,7 @@ export function App() {
     };
     const offToggle = desktop.onBroadcastToggle((raw) => {
       const state = useApp.getState();
-      if (!hasPermission(state.me, state.roles, 'broadcast')) return;
+      if (!canBroadcastNow(state)) return;
       const { target, priority } = parseDesktopTarget(raw);
       if (modeFor(priority) === 'ptt') return;
       if (target === 'all') toggleBroadcastAll(priority);
@@ -773,7 +935,7 @@ export function App() {
     });
     const offState = desktop.onBroadcastState?.((event) => {
       const state = useApp.getState();
-      if (!hasPermission(state.me, state.roles, 'broadcast')) return;
+      if (!canBroadcastNow(state)) return;
       const { target, priority } = parseDesktopTarget(event.target);
       if (modeFor(priority) !== 'ptt') return;
       if (event.active) startBroadcastHold(target, priority);
@@ -792,7 +954,7 @@ export function App() {
     const allBindings = (): BroadcastBindingEntry[] =>
       collectBroadcastBindings(
         useApp.getState().settings,
-        useApp.getState().broadcastGroups,
+        broadcastGroupsNow(useApp.getState()),
       );
 
     // Клавиши, которые обрабатывает браузер: глобальные в приложении уже
@@ -924,6 +1086,18 @@ export function App() {
     if (desktop) void desktop.setServerName(entryName);
   }, [serverConfig, configName]);
 
+  if (!sessionChecked) {
+    const serverName = serverLabel(serverConfig?.serverName);
+    return (
+      <Shell serverName={serverName}>
+        <div className="h-full">
+          <Splash offline={false} />
+          <Toasts />
+        </div>
+      </Shell>
+    );
+  }
+
   if (!token) {
     const serverName = serverLabel(serverConfig?.serverName);
     return (
@@ -995,10 +1169,11 @@ export function App() {
           </button>
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-semibold text-slate-100">
-              {dmPeer?.displayName ?? activeChannel?.name ?? workspaceName ?? serverName}
+              {dmPeer?.displayName ??
+                (dmOpen ? 'Личные чаты' : (activeChannel?.name ?? workspaceName ?? serverName))}
             </div>
             <div className="truncate text-[10px] uppercase tracking-wider text-muted">
-              {dmPeer ? 'Личные сообщения' : (workspaceName ?? serverName)}
+              {dmOpen ? 'Личные чаты' : (workspaceName ?? serverName)}
             </div>
           </div>
           <span
@@ -1013,10 +1188,32 @@ export function App() {
           />
         </header>
 
+        <AndroidDownloadBanner />
+
+        {voiceChannelId &&
+          voiceContext?.serverId &&
+          serverId &&
+          voiceContext.serverId !== serverId && (
+            <div className="flex shrink-0 items-center gap-2 border-b border-ok/20 bg-ok/[0.06] px-3 py-1.5 text-[11px] text-slate-300">
+              <Radio className="h-3.5 w-3.5 shrink-0 text-ok" />
+              <span className="min-w-0 flex-1 truncate">
+                Вы в голосовом канале «{voiceContext.channelName ?? ''}»
+                {voiceContext.serverName ? ` на сервере «${voiceContext.serverName}»` : ''}
+              </span>
+              <button
+                type="button"
+                className="btn-ghost h-7 shrink-0 px-2 text-[11px]"
+                onClick={leaveVoice}
+              >
+                Отключиться
+              </button>
+            </div>
+          )}
+
         {voiceChannelId && <MobileVoiceBar />}
 
-        {dmPeer ? (
-          <DirectChat key={dmPeer.id} peer={dmPeer} />
+        {dmOpen ? (
+          <DmWorkspace />
         ) : activeChannel ? (
           <ChannelView key={activeChannel.id} channel={activeChannel} />
         ) : (

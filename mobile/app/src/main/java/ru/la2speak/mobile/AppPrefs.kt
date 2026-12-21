@@ -11,6 +11,8 @@ object AppPrefs {
     private const val KEY_SERVERS = "servers"
     private const val KEY_FCM = "fcm_token"
     private const val KEY_PENDING_DM = "pending_dm"
+    private const val KEY_PENDING_CHANNEL = "pending_channel"
+    private const val KEY_PENDING_CHANNEL_SERVER = "pending_channel_server"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -68,5 +70,24 @@ object AppPrefs {
             ?: return null
         prefs(context).edit().remove(KEY_PENDING_DM).apply()
         return value
+    }
+
+    fun setPendingChannel(context: Context, channelId: String, serverId: String?) {
+        prefs(context).edit()
+            .putString(KEY_PENDING_CHANNEL, channelId)
+            .putString(KEY_PENDING_CHANNEL_SERVER, serverId)
+            .apply()
+    }
+
+    fun takePendingChannel(context: Context): Pair<String, String?>? {
+        val prefs = prefs(context)
+        val channelId = prefs.getString(KEY_PENDING_CHANNEL, null)?.takeIf { it.isNotBlank() }
+            ?: return null
+        val serverId = prefs.getString(KEY_PENDING_CHANNEL_SERVER, null)?.takeIf { it.isNotBlank() }
+        prefs.edit()
+            .remove(KEY_PENDING_CHANNEL)
+            .remove(KEY_PENDING_CHANNEL_SERVER)
+            .apply()
+        return channelId to serverId
     }
 }

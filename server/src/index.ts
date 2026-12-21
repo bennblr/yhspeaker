@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import jwt from 'jsonwebtoken';
 import { Server } from 'socket.io';
 import { z } from 'zod';
 import {
@@ -25,8 +26,12 @@ import {
   type DirectMessage,
   type DmCandidate,
   type DmParticipant,
+  type NotifyEvent,
+  type NotifyEventType,
   type OnlineUser,
   type PermissionKey,
+  type PingResult,
+  type PresencePing,
   type Role,
   type RolePermissions,
   type ServerSummary,
@@ -43,6 +48,7 @@ import { StatsRecorder } from './stats.js';
 import { Store } from './store.js';
 import { PushService } from './push.js';
 import { FcmService } from './fcm.js';
+import { platform } from './platform.js';
 import { VoiceManager } from './voice.js';
 import type { AppServer, AppSocket } from './types.js';
 
@@ -68,7 +74,7 @@ const io: AppServer = new Server(httpServer, {
   pingTimeout: 25_000,
 });
 
-const sessions = new SessionService(io);
+const sessions = new SessionService(io, store);
 const socketAccounts = new Map<string, Account>();
 const stats = new StatsRecorder(sessions, config.dataDir);
 const push = new PushService(store, config.dataDir);
@@ -119,13 +125,151 @@ setInterval(() => {
 
 // ---------- helpers ----------
 
-function accountFromRequest(req: Request): Account {
+const SESSION_COOKIE = 'la2speak_token';
+
+function normalizeRequestHost(raw: string | string[] | undefined): string {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (!value) return '';
+  let host = value.trim().toLowerCase();
+  if (host.startsWith('[')) {
+    const end = host.indexOf(']');
+    if (end >= 0) host = host.slice(0, end + 1);
+  } else {
+    const colon = host.indexOf(':');
+    if (colon >= 0) host = host.slice(0, colon);
+  }
+  return host.replace(/\.$/, '');
+}
+
+function requestHost(req: Request): string {
+  const forwarded = req.headers['x-forwarded-host'];
+  return normalizeRequestHost(forwarded ?? req.headers.host);
+}
+
+function socketHost(socket: AppSocket): string {
+  const forwarded = socket.handshake.headers['x-forwarded-host'];
+  return normalizeRequestHost(forwarded ?? socket.handshake.headers.host);
+}
+
+function hostGuildId(req: Request): string | undefined {
+  const host = requestHost(req);
+  if (!host) return undefined;
+  const guildId = platform.serverIdByDomain(host);
+  if (guildId && store.serverById(guildId)) return guildId;
+  if (platform.isTenantHost(host)) {
+    const fallback = store.defaultServerId();
+    return store.serverById(fallback) ? fallback : undefined;
+  }
+  return undefined;
+}
+
+function socketGuildId(socket: AppSocket): string | undefined {
+  const host = socketHost(socket);
+  if (!host) return undefined;
+  const guildId = platform.serverIdByDomain(host);
+  if (guildId && store.serverById(guildId)) return guildId;
+  if (platform.isTenantHost(host)) {
+    const fallback = store.defaultServerId();
+    return store.serverById(fallback) ? fallback : undefined;
+  }
+  return undefined;
+}
+
+const SERVER_HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+// Ссылка приглашения может быть полной (https://yh.la2speak.com/...)
+// или просто доменом; возвращаем домен для поиска сервера.
+function domainFromLink(raw: string): string | null {
+  const value = raw.trim().toLowerCase();
+  if (!value) return null;
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//.test(value) ? value : `https://${value}`);
+    const host = url.hostname.replace(/\.$/, '');
+    return SERVER_HOST_RE.test(host) ? host : null;
+  } catch {
+    return null;
+  }
+}
+
+function serverDomain(server: { id: string; domain?: string }): string | undefined {
+  if (server.domain) return server.domain;
+  if (server.id === store.defaultServerId() && platform.primaryDomain) {
+    return platform.primaryDomain;
+  }
+  return undefined;
+}
+
+function isSecureRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const raw = req.headers['x-forwarded-proto'];
+  const value = (Array.isArray(raw) ? raw[0] : raw) ?? '';
+  return value.split(',')[0].trim() === 'https';
+}
+
+function cookieHeader(req: Request, value: string, maxAge: number): string {
+  const parts = [
+    `${SESSION_COOKIE}=${encodeURIComponent(value)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${maxAge}`,
+  ];
+  if (config.sessionCookieDomain) parts.push(`Domain=${config.sessionCookieDomain}`);
+  if (isSecureRequest(req)) parts.push('Secure');
+  return parts.join('; ');
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  res.setHeader('Set-Cookie', cookieHeader(req, token, 30 * 24 * 3600));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  res.setHeader('Set-Cookie', cookieHeader(req, '', 0));
+}
+
+function sessionTokenFromRequest(req: Request): string | null {
   const header = req.headers.authorization;
-  const token = header?.startsWith('Bearer ') ? header.slice(7) : null;
+  if (header?.startsWith('Bearer ')) return header.slice(7);
+  const raw = req.headers.cookie;
+  if (!raw) return null;
+  for (const part of raw.split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed.startsWith(`${SESSION_COOKIE}=`)) continue;
+    try {
+      return decodeURIComponent(trimmed.slice(SESSION_COOKIE.length + 1));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+// Вход по ссылке самостоятельного сервера: если аккаунт ещё не участник,
+// добавляем его как обычного пользователя и открываем этот сервер.
+function bindAccountToHost(account: Account, guildId: string | undefined): Account {
+  if (!guildId || account.isGuest) return account;
+  const user = store.userById(account.id);
+  if (!user) return account;
+  if (!store.serverById(guildId)) return account;
+  if (user.platformAdmin) {
+    ensurePlatformAdminAccess(user.id);
+  } else if (!store.membership(guildId, user.id)) {
+    store.addMember(guildId, user.id, 'member');
+    platform.syncMembers(guildId, store.memberIds(guildId).length);
+    emitServers(user.id);
+    emitServersForMembers(guildId);
+  }
+  if (account.serverId === guildId && !user.platformAdmin) return account;
+  if (account.serverId !== guildId) store.setLastServer(user.id, guildId);
+  return auth.accountFor(user, guildId);
+}
+
+function accountFromRequest(req: Request): Account {
+  const token = sessionTokenFromRequest(req);
   if (!token) throw new HttpError(401, 'Требуется авторизация');
   const account = auth.verifyToken(token);
   if (!account) throw new HttpError(401, 'Сессия истекла, войдите заново');
-  return account;
+  return bindAccountToHost(account, hostGuildId(req));
 }
 
 function rolesOf(serverId: string | null | undefined): Role[] {
@@ -324,6 +468,7 @@ function emitGroups(serverId: string): void {
       .getSocket(user.sessionId)
       ?.emit('groups:update', canSeeGroups(user) ? groups : []);
   }
+  sessions.emitVoiceContextForServer(serverId);
 }
 
 function channelsFor(user: {
@@ -335,16 +480,38 @@ function channelsFor(user: {
   return store.channels(user.serverId).filter((channel) => isChannelVisible(user, channel));
 }
 
+// Роль участника на конкретном сервере: общий администратор — всегда админ,
+// гостевая сессия без аккаунта — гость, остальные берут членство сервера.
+function channelAccessView(
+  user: { id: string; role: BaseRole; roleIds?: string[]; isGuest?: boolean },
+  serverId: string,
+): { role: BaseRole; roleIds: string[] } | null {
+  const stored = store.userById(user.id);
+  if (stored) return sessions.memberRoleView(serverId, user.id);
+  if (user.isGuest || user.role === 'guest') return { role: 'guest', roleIds: [] };
+  return null;
+}
+
+function canAccessChannelOnServer(
+  user: { id: string; role: BaseRole; roleIds?: string[]; isGuest?: boolean },
+  channel: Channel,
+  serverId: string,
+): boolean {
+  if (channel.serverId !== serverId) return false;
+  const view = channelAccessView(user, serverId);
+  if (!view || !isChannelVisible(view, channel)) return false;
+  if (view.role === 'admin') return true;
+  const stored = store.channelById(channel.id);
+  return !stored?.passwordHash || sessions.isChannelUnlocked(user.id, channel.id);
+}
+
 function canAccessChannel(
-  user: { id: string; role: BaseRole; roleIds?: string[]; serverId?: string | null },
+  user: { id: string; role: BaseRole; roleIds?: string[]; serverId?: string | null; isGuest?: boolean },
   channel: Channel,
 ): boolean {
   // Каналы другого сервера не существуют для этой сессии.
   if (!user.serverId || channel.serverId !== user.serverId) return false;
-  if (!isChannelVisible(user, channel)) return false;
-  if (user.role === 'admin') return true;
-  const stored = store.channelById(channel.id);
-  return !stored?.passwordHash || sessions.isChannelUnlocked(user.id, channel.id);
+  return canAccessChannelOnServer(user, channel, channel.serverId);
 }
 
 function normalizeVisibility(
@@ -372,7 +539,7 @@ async function enforceChannelAccess(): Promise<void> {
     const dto = store
       .channels(channel.serverId)
       .find((item) => item.id === channel.id);
-    if (!dto || canAccessChannel(user, dto)) continue;
+    if (!dto || canAccessChannelOnServer(user, dto, channel.serverId)) continue;
     await voice.kick(user.sessionId, 'система');
     sessions.getSocket(user.sessionId)?.emit('toast', {
       type: 'info',
@@ -413,6 +580,25 @@ function dmParticipant(userId: string): DmParticipant | null {
     label: view.label,
     role: view.role,
   };
+}
+
+function emitNotify(userId: string, event: NotifyEvent): void {
+  for (const target of sessions.socketsOf(userId)) target.emit('notify:event', event);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Упоминание — «@логин» или «@ник» отдельным словом, без учёта регистра.
+function isMentioned(text: string, names: (string | undefined)[]): boolean {
+  for (const raw of names) {
+    const name = raw?.trim();
+    if (!name) continue;
+    const pattern = new RegExp(`(^|[^\\p{L}\\p{N}_])@${escapeRegExp(name)}(?=$|[^\\p{L}\\p{N}_])`, 'iu');
+    if (pattern.test(text)) return true;
+  }
+  return false;
 }
 
 // Аккаунты общих серверов плюс гости, которые есть только в живых сессиях.
@@ -478,6 +664,7 @@ function emitRoles(serverId: string): void {
   for (const user of sessions.listInServer(serverId)) {
     sessions.getSocket(user.sessionId)?.emit('roles:update', store.roles(serverId));
   }
+  sessions.emitVoiceContextForServer(serverId);
 }
 
 function applyRoleLoss(userId: string, serverId: string, roleIds: string[]): void {
@@ -503,6 +690,9 @@ function publicConfig() {
     guestInviteRequired: store.guestInviteRequired,
     maxParticipants: config.maxParticipants,
     version: APP_VERSION,
+    standaloneServers: platform.enabled,
+    serverDomainSuffix:
+      config.sessionCookieDomain.replace(/^\./, '') || platform.domainSuffix,
   };
 }
 
@@ -523,6 +713,44 @@ function emitConfig(): void {
 // ---------- серверы аккаунта ----------
 
 function serverSummaries(account: Account): ServerSummary[] {
+  const storedUser = account.isGuest ? undefined : store.userById(account.id);
+  if (storedUser?.platformAdmin) {
+    const local: ServerSummary[] = store.servers().map((server) => ({
+      id: server.id,
+      name: server.name,
+      ownerId: server.ownerId,
+      role: 'admin',
+      memberCount: store.memberIds(server.id).length,
+      canCreate: true,
+      inviteCode: server.inviteCode,
+      domain: serverDomain(server),
+      standalone: server.standalone,
+      createdAt: server.createdAt,
+    }));
+    const seen = new Set(
+      local.map((item) => item.domain).filter((domain): domain is string => Boolean(domain)),
+    );
+    const external: ServerSummary[] = [];
+    for (const item of platform.globalServers) {
+      if (item.tenantId === platform.selfTenantId) continue;
+      if (!item.domain || seen.has(item.domain)) continue;
+      seen.add(item.domain);
+      external.push({
+        id: `ext:${item.tenantId}:${item.serverId ?? 'primary'}`,
+        name: item.name,
+        ownerId: '',
+        role: 'admin',
+        memberCount: item.memberCount ?? 0,
+        canCreate: false,
+        domain: item.domain,
+        standalone: true,
+        external: true,
+        tenantName: item.tenantName || undefined,
+        createdAt: 0,
+      });
+    }
+    return [...local, ...external];
+  }
   const memberships = account.isGuest ? [] : store.membershipsOf(account.id);
   const canCreate = memberships.some((membership) =>
     hasPermission(
@@ -546,9 +774,46 @@ function serverSummaries(account: Account): ServerSummary[] {
       memberCount: store.memberIds(server.id).length,
       canCreate,
       inviteCode: canInvite ? server.inviteCode : undefined,
+      domain: serverDomain(server),
+      standalone: server.standalone,
       createdAt: server.createdAt,
     };
   });
+}
+
+function isPlatformAdminUser(userId: string): boolean {
+  return Boolean(store.userById(userId)?.platformAdmin);
+}
+
+// Выдаёт общему администратору членство на всех серверах и обновляет счётчики.
+function ensurePlatformAdminAccess(userId: string): void {
+  const user = store.userById(userId);
+  if (!user?.platformAdmin) return;
+  const before = new Map(store.servers().map((server) => [server.id, store.memberIds(server.id).length]));
+  const changed = store.ensurePlatformAdminAccess(userId);
+  if (!changed) return;
+  for (const server of store.servers()) {
+    if (!before.has(server.id)) continue;
+    const count = store.memberIds(server.id).length;
+    if (before.get(server.id) !== count) platform.syncMembers(server.id, count);
+    emitServersForMembers(server.id);
+  }
+  emitServers(userId);
+}
+
+function emitServersForPlatformAdmins(): void {
+  for (const user of store.platformAdminUsers()) emitServers(user.id);
+}
+
+let lastGlobalSnapshot = '';
+
+async function refreshGlobalSnapshot(): Promise<void> {
+  if (!platform.enabled) return;
+  const list = await platform.refreshGlobalServers();
+  const snapshot = JSON.stringify(list);
+  if (snapshot === lastGlobalSnapshot) return;
+  lastGlobalSnapshot = snapshot;
+  emitServersForPlatformAdmins();
 }
 
 function emitServers(userId: string): void {
@@ -575,7 +840,7 @@ function sendInit(socket: AppSocket, account: Account): void {
   const visibleChannels = channelsFor(online);
   socket.emit('state:init', {
     me: online,
-    users: sessions.listInServer(online.serverId),
+    users: sessions.visibleFor(socket.id),
     channels: visibleChannels,
     broadcastGroups: canSeeGroups(online) && online.serverId
       ? store.broadcastGroups(online.serverId)
@@ -586,8 +851,12 @@ function sendInit(socket: AppSocket, account: Account): void {
     messageCounts: Object.fromEntries(
       visibleChannels.map((channel) => [channel.id, store.messageCount(channel.id)]),
     ),
-    server: server ? { id: server.id, name: server.name } : null,
+    server: server
+      ? { id: server.id, name: server.name, domain: serverDomain(server) }
+      : null,
     servers: serverSummaries(account),
+    notifications: store.notificationsOf(online.id),
+    voiceContext: sessions.voiceContextFor(online),
   });
 }
 
@@ -602,11 +871,13 @@ async function selectServer(
   if (account.isGuest) {
     return { ok: false, error: 'Гостям доступен только основной сервер' };
   }
+  if (isPlatformAdminUser(account.id)) ensurePlatformAdminAccess(account.id);
   const membership = store.membership(serverId, account.id);
   if (!membership) return { ok: false, error: 'Вы не состоите на этом сервере' };
   if (account.serverId === serverId) return { ok: true };
 
-  await voice.leave(sessionId);
+  // Просмотр другого сервера не отключает от голоса: сессия меняет только
+  // открытый сервер, а голосовой канал остаётся на прежнем сервере.
   const next = auth.accountFor(store.userById(account.id)!, serverId);
   socketAccounts.set(socket.id, next);
   sessions.update(
@@ -616,10 +887,12 @@ async function selectServer(
       role: next.role,
       roleIds: [...next.roleIds],
       label: next.label,
+      platformAdmin: next.platformAdmin,
     },
     false,
   );
   store.setLastServer(account.id, serverId);
+  sessions.emitVoiceContext(sessionId);
   sessions.broadcastUsers();
   sendInit(socket, next);
   return { ok: true };
@@ -677,6 +950,7 @@ app.post(
     const result = await auth.register(body).catch((error: unknown) => {
       throw new HttpError(400, error instanceof Error ? error.message : 'Не удалось зарегистрироваться');
     });
+    setSessionCookie(req, res, result.token);
     res.json({ token: result.token });
   }),
 );
@@ -686,10 +960,60 @@ app.post(
   wrap(async (req, res) => {
     checkRateLimit(`login:${req.ip}`, 60, 60_000);
     const body = parseBody(loginSchema, req.body);
+    if (platform.enabled) {
+      const verified = await platform.verifyAdmin(body.username, body.password);
+      if (verified.ok && verified.admin) {
+        const user = await auth.ensurePlatformAdmin({
+          login: verified.admin.login,
+          name: verified.admin.name,
+        });
+        ensurePlatformAdminAccess(user.id);
+        await refreshGlobalSnapshot();
+        const account = bindAccountToHost(auth.accountFor(user), hostGuildId(req));
+        const token = auth.refreshToken(account);
+        setSessionCookie(req, res, token);
+        res.json({ token });
+        return;
+      }
+    }
     const result = await auth.login(body).catch((error: unknown) => {
       throw new HttpError(401, error instanceof Error ? error.message : 'Не удалось выполнить вход');
     });
+    setSessionCookie(req, res, result.token);
     res.json({ token: result.token });
+  }),
+);
+
+// Вход по SSO-билету платформы: общий администратор переходит на любой сервер
+// без ввода пароля. Билет подписан секретом целевого сервера и живёт 90 секунд.
+app.get(
+  '/api/sso',
+  wrap(async (req, res) => {
+    const fail = (): void => {
+      res.redirect('/');
+    };
+    if (!platform.enabled) return fail();
+    const raw = req.query.ticket;
+    const ticket = typeof raw === 'string' ? raw : '';
+    if (!ticket) return fail();
+    let login = '';
+    try {
+      const payload = jwt.verify(ticket, config.jwtSecret) as { kind?: string; login?: string };
+      if (payload.kind !== 'platform-sso' || typeof payload.login !== 'string') return fail();
+      login = payload.login.trim();
+    } catch {
+      return fail();
+    }
+    if (!login) return fail();
+    const admin = await platform.adminInfo(login);
+    if (!admin) return fail();
+    const user = await auth.ensurePlatformAdmin({ login: admin.login, name: admin.name });
+    ensurePlatformAdminAccess(user.id);
+    await refreshGlobalSnapshot();
+    const bound = bindAccountToHost(auth.accountFor(user), hostGuildId(req));
+    const token = auth.refreshToken(bound);
+    setSessionCookie(req, res, token);
+    res.redirect('/');
   }),
 );
 
@@ -697,9 +1021,13 @@ app.post(
   '/api/guest',
   wrap(async (req, res) => {
     checkRateLimit(`guest:${req.ip}`, 60, 60_000);
+    if (hostGuildId(req)) {
+      throw new HttpError(403, 'Гостевой вход недоступен на этом сервере');
+    }
     const body = parseBody(guestSchema, req.body);
     try {
       const result = auth.guest(body.displayName, body.inviteCode);
+      setSessionCookie(req, res, result.token);
       res.json({ token: result.token });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Не удалось войти гостем';
@@ -709,10 +1037,126 @@ app.post(
 );
 
 app.get(
+  '/api/session',
+  wrap((req, res) => {
+    const token = sessionTokenFromRequest(req);
+    if (!token) throw new HttpError(401, 'Сессия не найдена');
+    const account = auth.verifyToken(token);
+    if (!account) throw new HttpError(401, 'Сессия истекла, войдите заново');
+    const bound = bindAccountToHost(account, hostGuildId(req));
+    const fresh = auth.refreshToken(bound);
+    setSessionCookie(req, res, fresh);
+    res.json({ token: fresh });
+  }),
+);
+
+app.post('/api/logout', (req, res) => {
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
+app.get(
   '/api/me',
   wrap((req, res) => {
     const account = accountFromRequest(req);
     res.json({ account });
+  }),
+);
+
+// ---------- внутренние вызовы платформы ----------
+
+function requireInternal(req: Request): void {
+  const raw = req.headers['x-internal-token'];
+  const token = Array.isArray(raw) ? raw[0] : raw;
+  const expected = config.platformInternalToken;
+  if (
+    !expected ||
+    !token ||
+    token.length !== expected.length ||
+    !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expected))
+  ) {
+    throw new HttpError(401, 'Недоступно');
+  }
+}
+
+const internalServerSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Название сервера: минимум 2 символа')
+    .max(40, 'Название сервера: максимум 40 символов'),
+});
+
+app.patch(
+  '/api/internal/servers/:serverId',
+  wrap((req, res) => {
+    requireInternal(req);
+    const server = store.serverById(req.params.serverId);
+    if (!server) throw new HttpError(404, 'Сервер не найден');
+    if (server.id === store.defaultServerId()) {
+      throw new HttpError(400, 'Основной сервер изменить нельзя');
+    }
+    const body = parseBody(internalServerSchema, req.body);
+    store.renameServer(server.id, body.name);
+    emitServersForMembers(server.id);
+    sessions.emitVoiceContextForServer(server.id);
+    for (const online of sessions.listInServer(server.id)) {
+      const target = sessions.getSocket(online.sessionId);
+      const acc = socketAccounts.get(online.sessionId);
+      if (target && acc) sendInit(target, acc);
+    }
+    void refreshGlobalSnapshot();
+    res.json({ ok: true, name: store.serverById(server.id)?.name ?? body.name });
+  }),
+);
+
+app.delete(
+  '/api/internal/servers/:serverId',
+  wrap(async (req, res) => {
+    requireInternal(req);
+    const server = store.serverById(req.params.serverId);
+    if (!server) {
+      res.json({ ok: true });
+      return;
+    }
+    if (server.id === store.defaultServerId()) {
+      throw new HttpError(400, 'Основной сервер удалить нельзя');
+    }
+    for (const online of sessions.list()) {
+      if (online.channelId && sessions.voiceServerOf(online) === server.id) {
+        await voice.leave(online.sessionId);
+      }
+    }
+    const memberIds = store.memberIds(server.id);
+    store.deleteServer(server.id);
+    for (const memberId of memberIds) {
+      const user = store.userById(memberId);
+      if (user) {
+        for (const online of sessions.sessionsOf(memberId)) {
+          if (online.serverId !== server.id) continue;
+          const target = sessions.getSocket(online.sessionId);
+          const account = socketAccounts.get(online.sessionId);
+          if (!target || !account) continue;
+          const next = auth.accountFor(user, store.defaultServerId());
+          socketAccounts.set(online.sessionId, next);
+          sessions.update(
+            online.sessionId,
+            {
+              serverId: next.serverId,
+              role: next.role,
+              roleIds: [...next.roleIds],
+              label: next.label,
+            },
+            false,
+          );
+          sendInit(target, next);
+        }
+      }
+      emitServers(memberId);
+    }
+    sessions.broadcastUsers();
+    void refreshGlobalSnapshot();
+    res.json({ ok: true });
   }),
 );
 
@@ -1059,13 +1503,17 @@ app.post(
   }),
 );
 
-// ---------- desktop app download ----------
+// ---------- desktop and android app download ----------
 
-function findDesktopInstaller(): { file: string; name: string; size: number } | null {
+function findInstaller(match: (name: string) => boolean): {
+  file: string;
+  name: string;
+  size: number;
+} | null {
   try {
     const candidates = fs
       .readdirSync(config.desktopInstallerDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && /\.exe$/i.test(entry.name))
+      .filter((entry) => entry.isFile() && match(entry.name))
       .map((entry) => {
         const file = path.join(config.desktopInstallerDir, entry.name);
         const stat = fs.statSync(file);
@@ -1077,6 +1525,14 @@ function findDesktopInstaller(): { file: string; name: string; size: number } | 
   } catch {
     return null;
   }
+}
+
+function findDesktopInstaller() {
+  return findInstaller((name) => /\.exe$/i.test(name));
+}
+
+function findAndroidApk() {
+  return findInstaller((name) => /\.apk$/i.test(name));
 }
 
 app.get('/api/desktop', (_req, res) => {
@@ -1096,6 +1552,26 @@ app.get('/download/windows', (_req, res) => {
     return;
   }
   res.download(installer.file, installer.name);
+});
+
+app.get('/api/android', (_req, res) => {
+  const apk = findAndroidApk();
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    available: Boolean(apk),
+    fileName: apk?.name ?? null,
+    size: apk?.size ?? 0,
+  });
+});
+
+app.get('/download/android', (_req, res) => {
+  const apk = findAndroidApk();
+  if (!apk) {
+    res.status(404).type('text/plain').send('APK LA2Speak для Android пока не загружен.');
+    return;
+  }
+  res.type('application/vnd.android.package-archive');
+  res.download(apk.file, apk.name);
 });
 
 app.use('/api', (_req, res) => {
@@ -1141,6 +1617,11 @@ app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
 
 // ---------- socket.io ----------
 
+// Звуковой сигнал — общий для всех в сети на сервере, поэтому ограничиваем
+// частоту отдельно для каждого сервера (включая null — сервер по умолчанию).
+const PING_COOLDOWN_MS = 15_000;
+const pingCooldowns = new Map<string | null, number>();
+
 io.use((socket, next) => {
   const token = socket.handshake.auth?.token;
   if (typeof token !== 'string' || !token) {
@@ -1152,9 +1633,10 @@ io.use((socket, next) => {
     next(new Error('UNAUTHORIZED'));
     return;
   }
-  socket.data.userId = account.id;
+  const bound = bindAccountToHost(account, socketGuildId(socket));
+  socket.data.userId = bound.id;
   socket.data.device = deviceFromSocket(socket);
-  socketAccounts.set(socket.id, account);
+  socketAccounts.set(socket.id, bound);
   next();
 });
 
@@ -1201,6 +1683,43 @@ io.on('connection', async (socket: AppSocket) => {
     }),
   );
 
+  // Открытие чужого сервера платформы: получаем SSO-ссылку и открываем её
+  // в новой вкладке, не покидая текущий сервер и голосовой канал.
+  socket.on(
+    'server:enter',
+    safe(async (payload, ack) => {
+      const me = currentAccount();
+      const stored = store.userById(me.id);
+      if (!stored?.platformAdmin) {
+        ack?.({ ok: false, error: 'Только общий администратор может открывать другие серверы' });
+        return;
+      }
+      if (!platform.enabled) {
+        ack?.({ ok: false, error: 'Платформа недоступна' });
+        return;
+      }
+      const wantedId = typeof payload?.serverId === 'string' ? payload.serverId : '';
+      const wantedDomain =
+        typeof payload?.domain === 'string' ? payload.domain.trim().toLowerCase() : '';
+      await platform.refreshGlobalServers();
+      const entry = platform.globalServers.find((item) =>
+        wantedId
+          ? `ext:${item.tenantId}:${item.serverId ?? 'primary'}` === wantedId || item.id === wantedId
+          : Boolean(wantedDomain) && item.domain === wantedDomain,
+      );
+      if (!entry?.domain) {
+        ack?.({ ok: false, error: 'Сервер не найден' });
+        return;
+      }
+      const sso = await platform.ssoUrl(stored.platformLogin ?? stored.username, entry.domain);
+      if (!sso.url) {
+        ack?.({ ok: false, error: sso.error ?? 'Не удалось открыть сервер' });
+        return;
+      }
+      ack?.({ ok: true, domain: sso.domain ?? entry.domain, url: sso.url });
+    }),
+  );
+
   socket.on(
     'server:create',
     safe(async (payload, ack) => {
@@ -1225,9 +1744,56 @@ io.on('connection', async (socket: AppSocket) => {
         ack?.({ ok: false, error: 'Создавать серверы может только участник с этим правом' });
         return;
       }
+      if (payload?.standalone || platform.enabled) {
+        const rawSlug = typeof payload?.slug === 'string' ? payload.slug.trim().toLowerCase() : '';
+        if (rawSlug && !/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])$/.test(rawSlug)) {
+          ack?.({ ok: false, error: 'Ссылка: 2–32 символа, латиница, цифры и дефис' });
+          return;
+        }
+        if (!platform.enabled) {
+          ack?.({ ok: false, error: 'Самостоятельные серверы недоступны на этом сервере' });
+          return;
+        }
+        const server = store.createServer(name, me.id);
+        const created = await platform.create({
+          serverId: server.id,
+          name,
+          ownerId: me.id,
+          ownerName: me.displayName,
+          slug: rawSlug || undefined,
+        });
+        if (!created.standalone) {
+          store.deleteServer(server.id);
+          ack?.({
+            ok: false,
+            error: created.error ?? 'Не удалось создать самостоятельный сервер — попробуйте позже',
+          });
+          return;
+        }
+        const record = created.standalone;
+        store.setServerDomain(server.id, record.domain);
+        platform.syncMembers(server.id, store.memberIds(server.id).length);
+        emitServersForPlatformAdmins();
+        void refreshGlobalSnapshot();
+        const result = await selectServer(socket, sessionId, me, server.id);
+        emitServers(me.id);
+        ack?.(
+          result.ok
+            ? {
+                ok: true,
+                serverId: server.id,
+                domain: record.domain,
+                url: `https://${record.domain}`,
+              }
+            : result,
+        );
+        return;
+      }
       const server = store.createServer(name, me.id);
       const result = await selectServer(socket, sessionId, me, server.id);
       emitServers(me.id);
+      emitServersForPlatformAdmins();
+      void refreshGlobalSnapshot();
       ack?.(result.ok ? { ok: true, serverId: server.id } : result);
     }),
   );
@@ -1240,18 +1806,47 @@ io.on('connection', async (socket: AppSocket) => {
         ack?.({ ok: false, error: 'Гостям доступен только основной сервер' });
         return;
       }
-      const code = typeof payload?.code === 'string' ? payload.code.trim() : '';
-      const server = store.serverByInviteCode(code);
-      if (!server) {
-        ack?.({ ok: false, error: 'Приглашение не найдено или устарело' });
+      const invite = typeof payload?.code === 'string' ? payload.code.trim() : '';
+      if (!invite) {
+        ack?.({ ok: false, error: 'Вставьте ссылку на сервер' });
         return;
       }
-      if (!store.membership(server.id, me.id)) {
+      let server = store.serverByInviteCode(invite);
+      if (!server) {
+        const domain = domainFromLink(invite);
+        if (domain) {
+          server = store.serverByDomain(domain);
+          if (!server) {
+            const byPlatform = platform.serverIdByDomain(domain);
+            if (byPlatform) server = store.serverById(byPlatform);
+          }
+          if (!server && platform.isTenantHost(domain)) {
+            server = store.serverById(store.defaultServerId());
+          }
+          if (!server && domain === socketHost(socket)) {
+            server = store.serverById(store.defaultServerId());
+          }
+        }
+      }
+      if (!server) {
+        ack?.({ ok: false, error: 'Сервер по этой ссылке не найден — проверьте ссылку' });
+        return;
+      }
+      if (isPlatformAdminUser(me.id)) {
+        ensurePlatformAdminAccess(me.id);
+      } else if (!store.membership(server.id, me.id)) {
         store.addMember(server.id, me.id, 'member');
+        platform.syncMembers(server.id, store.memberIds(server.id).length);
       }
       const result = await selectServer(socket, sessionId, me, server.id);
       emitServersForMembers(server.id);
-      ack?.(result.ok ? { ok: true, serverId: server.id } : result);
+      emitServersForPlatformAdmins();
+      const domain = serverDomain(server);
+      ack?.(
+        result.ok
+          ? { ok: true, serverId: server.id, domain, url: domain ? `https://${domain}` : undefined }
+          : result,
+      );
     }),
   );
 
@@ -1273,11 +1868,25 @@ io.on('connection', async (socket: AppSocket) => {
         ack?.({ ok: false, error: 'Владелец не может покинуть сервер — передайте владение' });
         return;
       }
+      if (isPlatformAdminUser(me.id)) {
+        ack?.({ ok: false, error: 'Общий администратор не может покинуть сервер' });
+        return;
+      }
       if (!store.membership(server.id, me.id)) {
         ack?.({ ok: false, error: 'Вы не состоите на этом сервере' });
         return;
       }
+      for (const online of sessions.sessionsOf(me.id)) {
+        if (online.channelId && sessions.voiceServerOf(online) === server.id) {
+          await voice.leave(online.sessionId);
+        }
+      }
       store.removeMember(server.id, me.id);
+      if (store.serverById(server.id)) {
+        platform.syncMembers(server.id, store.memberIds(server.id).length);
+      } else {
+        void platform.remove(server.id);
+      }
       // Устройства, которые смотрели этот сервер, возвращаем на основной.
       const fallbackId = store.defaultServerId();
       for (const online of sessions.sessionsOf(me.id)) {
@@ -1375,6 +1984,15 @@ io.on('connection', async (socket: AppSocket) => {
     }),
   );
 
+  socket.on(
+    'voice:setBroadcastSound',
+    safe(async (payload, ack) => {
+      const result = await voice.setBroadcastSound(sessionId, Boolean(payload?.enabled));
+      if (!result.ok && result.error) socket.emit('toast', { type: 'error', text: result.error });
+      ack?.(result);
+    }),
+  );
+
   socket.on('chat:send', (payload, ack) => {
     try {
       const me = sessions.get(sessionId);
@@ -1401,6 +2019,35 @@ io.on('connection', async (socket: AppSocket) => {
       };
       store.addMessage(message);
       for (const socket of channelSockets(channel)) socket?.emit('chat:message', message);
+
+      for (const memberId of store.memberIds(channel.serverId)) {
+        if (memberId === userId) continue;
+        const member = store.membership(channel.serverId, memberId);
+        const stored = store.userById(memberId);
+        if (!member || !stored || stored.banned) continue;
+        if (!isChannelVisible({ role: member.role, roleIds: member.roleIds }, channel)) continue;
+        const prefs = store.notificationsOf(memberId);
+        let type: NotifyEventType | null = null;
+        if (prefs.mentions && isMentioned(body.text, [stored.username, stored.displayName])) {
+          type = 'mention';
+        } else if (prefs.allMessages) {
+          type = 'channel';
+        }
+        if (!type) continue;
+        const event: NotifyEvent = {
+          type,
+          title: `${me.displayName} · #${channel.name}`,
+          body: body.text,
+          ts: now,
+          channelId: channel.id,
+          channelName: channel.name,
+          serverId: channel.serverId,
+        };
+        emitNotify(memberId, event);
+        void push.notify(memberId, event);
+        void fcm.notify(memberId, event);
+      }
+
       ack?.({ ok: true });
     } catch (error) {
       const message = error instanceof HttpError ? error.message : 'Не удалось отправить сообщение';
@@ -1439,8 +2086,18 @@ io.on('connection', async (socket: AppSocket) => {
       // Даже при закрытом приложении на телефоне уведомление придёт через
       // сервис-воркер: сокет для этого не нужен. Android-приложение получает
       // то же сообщение через Firebase, включая заблокированный экран.
-      void push.notifyDirectMessage(to.id, from, message.text, message.ts);
-      void fcm.notifyDirectMessage(to.id, from, message.text, message.ts);
+      if (store.notificationsOf(to.id).direct) {
+        const event: NotifyEvent = {
+          type: 'dm',
+          title: from.displayName,
+          body: message.text,
+          ts: message.ts,
+          userId: from.id,
+        };
+        emitNotify(to.id, event);
+        void push.notify(to.id, event);
+        void fcm.notify(to.id, event);
+      }
       ack?.({ ok: true });
     } catch (error) {
       const message = error instanceof HttpError ? error.message : 'Не удалось отправить сообщение';
@@ -1453,6 +2110,51 @@ io.on('connection', async (socket: AppSocket) => {
       ack?.({ ok: true, conversations: store.dmConversations(userId) });
     } catch {
       ack?.({ ok: false, error: 'Не удалось загрузить личные сообщения' });
+    }
+  });
+
+  socket.on('dm:read', (payload) => {
+    const peerId = typeof payload?.userId === 'string' ? payload.userId : '';
+    if (!peerId || peerId === userId) return;
+    store.markDmRead(userId, peerId);
+  });
+
+  socket.on('presence:ping', (ack) => {
+    try {
+      const me = sessions.get(sessionId);
+      if (!me) throw new HttpError(401, 'Сессия не найдена');
+      const now = Date.now();
+      const last = pingCooldowns.get(me.serverId) ?? 0;
+      if (now - last < PING_COOLDOWN_MS) {
+        const seconds = Math.ceil((PING_COOLDOWN_MS - (now - last)) / 1000);
+        throw new HttpError(429, `Сигнал уже подавали. Повторите через ${seconds} с`);
+      }
+      pingCooldowns.set(me.serverId, now);
+      const payload: PresencePing = {
+        from: { id: me.id, displayName: me.displayName, label: me.label },
+        ts: now,
+      };
+      for (const target of sessions.listInServerContext(me.serverId)) {
+        sessions.getSocket(target.sessionId)?.emit('presence:ping', payload);
+      }
+      const result: PingResult = { ok: true, cooldownMs: PING_COOLDOWN_MS };
+      ack?.(result);
+    } catch (error) {
+      const message = error instanceof HttpError ? error.message : 'Не удалось подать сигнал';
+      ack?.({ ok: false, error: message });
+    }
+  });
+
+  socket.on('notify:set', (payload, ack) => {
+    try {
+      const notifications = store.setNotifications(userId, {
+        direct: payload?.direct,
+        mentions: payload?.mentions,
+        allMessages: payload?.allMessages,
+      });
+      ack?.({ ok: true, notifications });
+    } catch {
+      ack?.({ ok: false, error: 'Не удалось сохранить настройки уведомлений' });
     }
   });
 
@@ -1508,7 +2210,12 @@ io.on('connection', async (socket: AppSocket) => {
         ack?.({ ok: false, error: 'Канал недоступен' });
         return;
       }
-      if (!channel.passwordHash || me.role === 'admin') {
+      const view = channelAccessView(me, channel.serverId);
+      if (!view || !isChannelVisible(view, channel)) {
+        ack?.({ ok: false, error: 'Канал недоступен' });
+        return;
+      }
+      if (!channel.passwordHash || view.role === 'admin') {
         sessions.unlockChannel(userId, channel.id);
         ack?.({ ok: true });
         return;
@@ -1601,10 +2308,10 @@ io.on('connection', async (socket: AppSocket) => {
       const updated = store.channels(serverId).find((item) => item.id === channel.id);
       if (updated) {
         const wasProtected = Boolean(channel.passwordHash);
-        for (const user of sessions.listInServer(serverId)) {
+        for (const user of sessions.list()) {
           if (user.channelId !== channel.id) continue;
-          if (user.role === 'admin') continue;
-          if (canAccessChannel(user, updated)) continue;
+          if (channelAccessView(user, serverId)?.role === 'admin') continue;
+          if (canAccessChannelOnServer(user, updated, serverId)) continue;
           await voice.kick(user.sessionId, 'система');
           sessions.getSocket(user.sessionId)?.emit('toast', {
             type: 'info',
@@ -1616,6 +2323,7 @@ io.on('connection', async (socket: AppSocket) => {
         }
       }
       emitChannels(serverId);
+      sessions.emitVoiceContextForServer(serverId);
       ack?.({ ok: true });
     }),
   );
@@ -1638,7 +2346,7 @@ io.on('connection', async (socket: AppSocket) => {
         ack?.({ ok: false, error: 'Гостевой канал создаётся автоматически и не удаляется' });
         return;
       }
-      for (const user of sessions.listInServer(serverId)) {
+      for (const user of sessions.list()) {
         if (user.channelId === channelId) {
           await voice.kick(user.sessionId, 'система');
           sessions.getSocket(user.sessionId)?.emit('toast', {
@@ -1650,6 +2358,7 @@ io.on('connection', async (socket: AppSocket) => {
       store.deleteChannel(channelId);
       sessions.clearChannelUnlocks(channelId);
       emitChannels(serverId);
+      sessions.emitVoiceContextForServer(serverId);
       ack?.({ ok: true });
     }),
   );
@@ -1662,18 +2371,23 @@ io.on('connection', async (socket: AppSocket) => {
         ack?.({ ok: false, error: 'Недостаточно прав' });
         return;
       }
+      if (isPlatformAdminUser(targetId)) {
+        ack?.({ ok: false, error: 'Нельзя управлять общим администратором' });
+        return;
+      }
       const serverId = me.serverId;
       const targets = sessions
         .sessionsOf(targetId)
-        .filter((item) => item.serverId === serverId);
+        .filter((item) => sessions.inServerContext(item, serverId));
       if (targets.length === 0) {
         ack?.({ ok: false, error: 'Пользователь не в сети' });
         return;
       }
       const target = targets[0];
+      const targetRole = store.membership(serverId, targetId)?.role ?? target.role;
       if (
         me.role === 'moderator' &&
-        (target.role === 'admin' || target.role === 'moderator')
+        (targetRole === 'admin' || targetRole === 'moderator')
       ) {
         ack?.({ ok: false, error: 'Модератор не может управлять администраторами' });
         return;
@@ -1703,9 +2417,14 @@ io.on('connection', async (socket: AppSocket) => {
         ack?.({ ok: false, error: 'Нельзя выгнать самого себя' });
         return;
       }
+      if (isPlatformAdminUser(targetId)) {
+        ack?.({ ok: false, error: 'Нельзя выгнать общего администратора' });
+        return;
+      }
+      const serverId = me.serverId;
       const targets = sessions
         .sessionsOf(targetId)
-        .filter((item) => item.serverId === me.serverId)
+        .filter((item) => sessions.voiceServerOf(item) === serverId)
         .filter((item) => item.channelId)
         .filter((item) => !targetSessionId || item.sessionId === targetSessionId);
       if (targets.length === 0) {
@@ -1713,9 +2432,10 @@ io.on('connection', async (socket: AppSocket) => {
         return;
       }
       const target = targets[0];
+      const targetRole = store.membership(serverId, targetId)?.role ?? target.role;
       if (
         me.role === 'moderator' &&
-        (target.role === 'admin' || target.role === 'moderator')
+        (targetRole === 'admin' || targetRole === 'moderator')
       ) {
         ack?.({ ok: false, error: 'Модератор не может управлять администраторами' });
         return;
@@ -1739,9 +2459,14 @@ io.on('connection', async (socket: AppSocket) => {
         ack?.({ ok: false, error: 'Переключите себя через список каналов' });
         return;
       }
+      if (isPlatformAdminUser(targetId)) {
+        ack?.({ ok: false, error: 'Нельзя перемещать общего администратора' });
+        return;
+      }
+      const serverId = me.serverId;
       const targets = sessions
         .sessionsOf(targetId)
-        .filter((item) => item.serverId === me.serverId)
+        .filter((item) => sessions.voiceServerOf(item) === serverId)
         .filter((item) => !targetSessionId || item.sessionId === targetSessionId);
       if (targets.length === 0) {
         ack?.({ ok: false, error: 'Пользователь не в сети' });
@@ -1752,27 +2477,32 @@ io.on('connection', async (socket: AppSocket) => {
         ack?.({ ok: false, error: 'Пользователь не в голосовом канале' });
         return;
       }
+      const targetRole = store.membership(serverId, targetId)?.role ?? target.role;
       if (
         me.role === 'moderator' &&
-        (target.role === 'admin' || target.role === 'moderator')
+        (targetRole === 'admin' || targetRole === 'moderator')
       ) {
         ack?.({ ok: false, error: 'Модератор не может перемещать администраторов' });
         return;
       }
       const channel = store
-        .channels(me.serverId)
+        .channels(serverId)
         .find((item) => item.id === channelId);
       if (!channel || channel.type !== 'voice') {
         ack?.({ ok: false, error: 'Голосовой канал не найден' });
         return;
       }
-      if (!isChannelVisible(target, channel)) {
+      const targetView = channelAccessView(target, serverId) ?? {
+        role: target.role,
+        roleIds: target.roleIds,
+      };
+      if (!isChannelVisible(targetView, channel)) {
         ack?.({ ok: false, error: 'Этот канал недоступен пользователю' });
         return;
       }
       if (
         channel.passwordProtected &&
-        target.role !== 'admin' &&
+        targetView.role !== 'admin' &&
         !sessions.isChannelUnlocked(targetId, channel.id)
       ) {
         ack?.({ ok: false, error: 'Канал защищён паролем' });
@@ -1780,6 +2510,7 @@ io.on('connection', async (socket: AppSocket) => {
       }
       for (const item of targets) {
         if (!item.channelId || item.channelId === channel.id) continue;
+        if (sessions.voiceServerOf(item) !== serverId) continue;
         await voice.leave(item.sessionId);
         sessions.getSocket(item.sessionId)?.emit('voice:moved', {
           channelId: channel.id,
@@ -1801,6 +2532,10 @@ io.on('connection', async (socket: AppSocket) => {
       }
       if (targetId === userId) {
         ack?.({ ok: false, error: 'Нельзя заблокировать самого себя' });
+        return;
+      }
+      if (isPlatformAdminUser(targetId)) {
+        ack?.({ ok: false, error: 'Нельзя заблокировать общего администратора' });
         return;
       }
       const target = store.userById(targetId);
@@ -1833,6 +2568,10 @@ io.on('connection', async (socket: AppSocket) => {
         ack?.({ ok: false, error: 'Нельзя удалить собственный аккаунт' });
         return;
       }
+      if (isPlatformAdminUser(targetId)) {
+        ack?.({ ok: false, error: 'Нельзя удалить общего администратора' });
+        return;
+      }
       const target = store.userById(targetId);
       const membership = store.membership(me.serverId, targetId);
       if (!target || !membership) {
@@ -1843,7 +2582,21 @@ io.on('connection', async (socket: AppSocket) => {
         ack?.({ ok: false, error: 'Нельзя удалить последнего администратора' });
         return;
       }
+      const standaloneBefore = store
+        .servers()
+        .filter((server) => server.standalone)
+        .map((server) => ({ id: server.id, members: store.memberIds(server.id) }));
       store.deleteUser(targetId);
+      for (const entry of standaloneBefore) {
+        if (store.serverById(entry.id)) {
+          platform.syncMembers(entry.id, store.memberIds(entry.id).length);
+        } else {
+          void platform.remove(entry.id);
+          for (const memberId of entry.members) {
+            if (memberId !== targetId) emitServers(memberId);
+          }
+        }
+      }
       sessions.endAccount(targetId, 'Аккаунт удалён администратором');
       for (const server of store.servers()) {
         emitGroups(server.id);
@@ -1864,6 +2617,10 @@ io.on('connection', async (socket: AppSocket) => {
       }
       if (targetId === userId) {
         ack?.({ ok: false, error: 'Нельзя изменить свою роль' });
+        return;
+      }
+      if (isPlatformAdminUser(targetId)) {
+        ack?.({ ok: false, error: 'Нельзя изменить роль общего администратора' });
         return;
       }
       const nextRole = role as BaseRole;
@@ -1896,7 +2653,7 @@ io.on('connection', async (socket: AppSocket) => {
         }
         sessions.broadcastUsers();
         for (const online of sessions.sessionsOf(targetId)) {
-          if (online.serverId !== serverId) continue;
+          if (!sessions.inServerContext(online, serverId)) continue;
           sessions.getSocket(online.sessionId)?.emit('toast', {
             type: 'ok',
             text: `Ваша роль на сервере: ${BASE_ROLE_LABELS[nextRole]}`,
@@ -1951,6 +2708,10 @@ io.on('connection', async (socket: AppSocket) => {
         return;
       }
       const serverId = me.serverId;
+      if (isPlatformAdminUser(targetId)) {
+        ack?.({ ok: false, error: 'Нельзя изменить роли общего администратора' });
+        return;
+      }
       const target = store.userById(targetId);
       if (!target || !store.membership(serverId, targetId)) {
         ack?.({ ok: false, error: 'Пользователь не найден' });
@@ -2077,10 +2838,24 @@ async function bootstrapAdmin(): Promise<void> {
   console.log(`[server] создан стартовый администратор ${username}`);
 }
 
+async function hydrateStandaloneDomains(): Promise<void> {
+  await platform.load();
+  for (const server of store.servers()) {
+    const domain = platform.domainOf(server.id);
+    if (domain && server.domain !== domain) store.setServerDomain(server.id, domain);
+  }
+  for (const admin of store.platformAdminUsers()) ensurePlatformAdminAccess(admin.id);
+}
+
 async function main(): Promise<void> {
   await bootstrapAdmin();
+  await hydrateStandaloneDomains();
   await voice.start();
   stats.start();
+  lastGlobalSnapshot = JSON.stringify(platform.globalServers);
+  if (platform.enabled) {
+    setInterval(() => void refreshGlobalSnapshot(), 30_000).unref();
+  }
 
   httpServer.listen(config.port, config.host, () => {
     console.log(`[server] ${config.serverName} ${APP_VERSION} слушает http://${config.host}:${config.port}`);

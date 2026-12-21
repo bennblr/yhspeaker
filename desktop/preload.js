@@ -14,6 +14,12 @@ contextBridge.exposeInMainWorld('la2speak', {
   getOverlayConfig: () => ipcRenderer.invoke('overlay:get-config'),
   setOverlayConfig: (patch) => ipcRenderer.invoke('overlay:set-config', patch),
   setOverlayEditMode: (editing) => ipcRenderer.invoke('overlay:set-edit', editing),
+  notify: (payload) => ipcRenderer.send('notify:show', payload),
+  onNotifyClick: (callback) => {
+    const listener = (_event, route) => callback(route ?? {});
+    ipcRenderer.on('notify:clicked', listener);
+    return () => ipcRenderer.removeListener('notify:clicked', listener);
+  },
   onOverlayConfig: (callback) => {
     const listener = (_event, config) => callback(config);
     ipcRenderer.on('overlay:config', listener);

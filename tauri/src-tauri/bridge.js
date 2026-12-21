@@ -116,6 +116,18 @@
       rpc('setServerName', { name }).then(() => undefined).catch(() => undefined),
     getVersion: () =>
       rpc('getVersion', {}).then((result) => String(result.version || '')).catch(() => ''),
+    notify: (payload) => {
+      void rpc('notify', { payload }).catch(() => undefined);
+    },
+    onNotifyClick: (callback) =>
+      on('notify-clicked', (event) =>
+        callback({
+          type: String(event.kind || 'dm'),
+          userId: event.userId ? String(event.userId) : undefined,
+          channelId: event.channelId ? String(event.channelId) : undefined,
+          serverId: event.serverId ? String(event.serverId) : undefined,
+        }),
+      ),
     windowControls: {
       minimize: () => rpc('window.minimize', {}).then(() => undefined).catch(() => undefined),
       toggleMaximize: () =>

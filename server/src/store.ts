@@ -10,10 +10,11 @@ import type {
   ChatMessage,
   DirectMessage,
   DmConversation,
+  NotificationPrefs,
   Role,
   RolePermissions,
 } from '@tsds/shared';
-import { BASE_ROLES, NO_PERMISSIONS } from '@tsds/shared';
+import { BASE_ROLES, DEFAULT_NOTIFICATION_PREFS, NO_PERMISSIONS } from '@tsds/shared';
 
 // Аккаунт общий для всего сервиса: один логин и пароль, а серверы — это
 // пространства внутри него, как в Discord. Роль, метка и набор ролей живут
@@ -27,6 +28,11 @@ export interface StoredUser {
   createdAt: number;
   // Сервер, который аккаунт открывал последним: его показываем при входе.
   lastServerId?: string;
+  // Настройки уведомлений аккаунта.
+  notifications?: NotificationPrefs;
+  // Общий администратор платформы: входит на любой сервер под своим логином.
+  platformAdmin?: boolean;
+  platformLogin?: string;
 }
 
 export interface StoredServer {
@@ -35,6 +41,9 @@ export interface StoredServer {
   ownerId: string;
   inviteCode: string;
   createdAt: number;
+  // Самостоятельный сервер: собственный домен платформы.
+  domain?: string;
+  standalone?: boolean;
 }
 
 export interface StoredMembership {
@@ -98,6 +107,8 @@ interface StoreData {
   messages: Record<string, ChatMessage[]>;
   // Личные сообщения: ключ — пара идентификаторов аккаунтов в стабильном порядке.
   directMessages: Record<string, DirectMessage[]>;
+  // Время последнего прочитанного сообщения: userId -> peerId -> timestamp.
+  dmReads: Record<string, Record<string, number>>;
   pushSubscriptions: Record<string, StoredPushSubscription[]>;
   fcmTokens: Record<string, StoredFcmToken[]>;
 }
@@ -129,6 +140,10 @@ function makeServer(name: string, ownerId: string): StoredServer {
     inviteCode: inviteCode(),
     createdAt: Date.now(),
   };
+}
+
+function normalizeDomain(raw: string): string {
+  return raw.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/:\d+$/, '').replace(/\.$/, '');
 }
 
 export class Store {
@@ -176,6 +191,7 @@ export class Store {
       roles: [],
       messages: {},
       directMessages: {},
+      dmReads: {},
       pushSubscriptions: {},
       fcmTokens: {},
     };
@@ -263,6 +279,7 @@ export class Store {
       })),
       messages: (raw.messages as Record<string, ChatMessage[]>) ?? {},
       directMessages: (raw.directMessages as Record<string, DirectMessage[]>) ?? {},
+      dmReads: (raw.dmReads as Record<string, Record<string, number>>) ?? {},
       pushSubscriptions: (raw.pushSubscriptions as Record<string, StoredPushSubscription[]>) ?? {},
       fcmTokens: (raw.fcmTokens as Record<string, StoredFcmToken[]>) ?? {},
     };
@@ -276,6 +293,7 @@ export class Store {
     this.data.roles ??= [];
     this.data.messages ??= {};
     this.data.directMessages ??= {};
+    this.data.dmReads ??= {};
     this.data.pushSubscriptions ??= {};
     this.data.fcmTokens ??= {};
     this.data.memberships ??= {};
@@ -295,6 +313,12 @@ export class Store {
     for (const server of this.data.servers) {
       server.name = server.name?.trim() || this.defaultServerName;
       if (!server.inviteCode) server.inviteCode = inviteCode();
+      if (typeof server.domain === 'string' && server.domain.trim()) {
+        server.domain = normalizeDomain(server.domain);
+        server.standalone = true;
+      } else {
+        delete server.domain;
+      }
       this.data.memberships[server.id] ??= {};
       for (const [userId, membership] of Object.entries(this.data.memberships[server.id])) {
         membership.serverId ??= server.id;
@@ -305,6 +329,16 @@ export class Store {
 
     for (const user of this.data.users) {
       if (user.lastServerId && !this.serverById(user.lastServerId)) delete user.lastServerId;
+      user.notifications = {
+        ...DEFAULT_NOTIFICATION_PREFS,
+        ...(user.notifications ?? {}),
+      };
+      if (user.platformAdmin && typeof user.platformLogin === 'string' && user.platformLogin.trim()) {
+        user.platformLogin = user.platformLogin.trim().toLowerCase();
+      } else {
+        delete user.platformAdmin;
+        delete user.platformLogin;
+      }
     }
 
     for (const channel of this.data.channels) {
@@ -421,6 +455,31 @@ export class Store {
     return this.data.servers.find((server) => server.inviteCode.toLowerCase() === normalized);
   }
 
+  serverByDomain(domain: string): StoredServer | undefined {
+    const normalized = normalizeDomain(domain);
+    if (!normalized) return undefined;
+    return this.data.servers.find((server) => server.domain === normalized);
+  }
+
+  setServerDomain(serverId: string, domain: string): StoredServer | undefined {
+    const server = this.serverById(serverId);
+    if (!server) return undefined;
+    server.domain = normalizeDomain(domain);
+    server.standalone = true;
+    this.saveNow();
+    return server;
+  }
+
+  renameServer(serverId: string, name: string): StoredServer | undefined {
+    const server = this.serverById(serverId);
+    if (!server) return undefined;
+    const trimmed = name.trim().slice(0, 40);
+    if (trimmed.length < 2) return server;
+    server.name = trimmed;
+    this.saveNow();
+    return server;
+  }
+
   createServer(name: string, ownerId: string): StoredServer {
     const server = makeServer(name, ownerId);
     this.data.servers.push(server);
@@ -429,6 +488,9 @@ export class Store {
       this.addMembership(server.id, ownerId, 'admin');
       const user = this.userById(ownerId);
       if (user) user.lastServerId = server.id;
+    }
+    for (const user of this.data.users) {
+      if (user.platformAdmin) this.addMembership(server.id, user.id, 'admin');
     }
     this.data.channels.push(...serverSeedChannels(server.id));
     this.saveNow();
@@ -574,6 +636,70 @@ export class Store {
   userByUsername(username: string): StoredUser | undefined {
     const normalized = username.trim().toLowerCase();
     return this.data.users.find((u) => u.username.toLowerCase() === normalized);
+  }
+
+  userByPlatformLogin(login: string): StoredUser | undefined {
+    const normalized = login.trim().toLowerCase();
+    if (!normalized) return undefined;
+    return this.data.users.find(
+      (u) => u.platformAdmin && (u.platformLogin ?? '').toLowerCase() === normalized,
+    );
+  }
+
+  platformAdminUsers(): StoredUser[] {
+    return this.data.users.filter((u) => Boolean(u.platformAdmin));
+  }
+
+  createPlatformAdmin(input: {
+    username: string;
+    displayName: string;
+    passwordHash: string;
+    platformLogin: string;
+  }): StoredUser {
+    const user: StoredUser = {
+      id: crypto.randomUUID(),
+      username: input.username,
+      displayName: input.displayName,
+      passwordHash: input.passwordHash,
+      banned: false,
+      createdAt: Date.now(),
+      platformAdmin: true,
+      platformLogin: input.platformLogin.trim().toLowerCase(),
+    };
+    this.data.users.push(user);
+    // Общий администратор не получает автоматическое членство в основном
+    // сервере через createUser: доступ на все серверы выдаёт ensurePlatformAdminAccess.
+    this.saveNow();
+    return user;
+  }
+
+  // Общий администратор состоит администратором на каждом сервере, включая
+  // появившиеся раньше и созданные другими арендаторами.
+  ensurePlatformAdminAccess(userId: string): boolean {
+    const user = this.userById(userId);
+    if (!user?.platformAdmin) return false;
+    let changed = false;
+    for (const server of this.data.servers) {
+      const map = (this.data.memberships[server.id] ??= {});
+      const existing = map[userId];
+      if (existing) {
+        if (existing.role !== 'admin') {
+          existing.role = 'admin';
+          changed = true;
+        }
+      } else {
+        map[userId] = {
+          serverId: server.id,
+          userId,
+          role: 'admin',
+          roleIds: [],
+          joinedAt: Date.now(),
+        };
+        changed = true;
+      }
+    }
+    if (changed) this.saveNow();
+    return changed;
   }
 
   isIdentityTaken(name: string): boolean {
@@ -1024,13 +1150,57 @@ export class Store {
       const last = list[list.length - 1];
       if (!last) continue;
       if (last.from.id !== userId && last.to.id !== userId) continue;
+      const peer = last.from.id === userId ? last.to : last.from;
       result.push({
-        peer: last.from.id === userId ? last.to : last.from,
+        peer,
         last,
         count: list.length,
+        unread: this.dmUnread(userId, peer.id),
       });
     }
     return result.sort((a, b) => b.last.ts - a.last.ts);
+  }
+
+  dmUnread(userId: string, peerId: string): number {
+    const list = this.data.directMessages[conversationKey(userId, peerId)] ?? [];
+    const readAt = this.data.dmReads[userId]?.[peerId] ?? 0;
+    return list.filter((message) => message.to.id === userId && message.ts > readAt).length;
+  }
+
+  markDmRead(userId: string, peerId: string): void {
+    const list = this.data.directMessages[conversationKey(userId, peerId)] ?? [];
+    let lastTs = Date.now();
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+      if (list[index].to.id === userId) {
+        lastTs = list[index].ts;
+        break;
+      }
+    }
+    const reads = (this.data.dmReads[userId] ??= {});
+    reads[peerId] = Math.max(reads[peerId] ?? 0, lastTs);
+    this.saveSoon();
+  }
+
+  // ---------- настройки уведомлений ----------
+
+  notificationsOf(userId: string): NotificationPrefs {
+    const stored = this.userById(userId)?.notifications;
+    return { ...DEFAULT_NOTIFICATION_PREFS, ...(stored ?? {}) };
+  }
+
+  setNotifications(userId: string, patch: Partial<NotificationPrefs>): NotificationPrefs {
+    const user = this.data.users.find((item) => item.id === userId);
+    if (!user) return { ...DEFAULT_NOTIFICATION_PREFS };
+    const next: NotificationPrefs = {
+      ...DEFAULT_NOTIFICATION_PREFS,
+      ...(user.notifications ?? {}),
+      ...(typeof patch.direct === 'boolean' ? { direct: patch.direct } : {}),
+      ...(typeof patch.mentions === 'boolean' ? { mentions: patch.mentions } : {}),
+      ...(typeof patch.allMessages === 'boolean' ? { allMessages: patch.allMessages } : {}),
+    };
+    user.notifications = next;
+    this.saveNow();
+    return next;
   }
 
   // ---------- push-подписки ----------

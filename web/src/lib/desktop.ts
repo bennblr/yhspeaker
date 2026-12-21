@@ -96,12 +96,27 @@ export interface DesktopScreenSource {
   appIcon: string;
 }
 
+export interface DesktopNotifyRoute {
+  type: 'dm' | 'mention' | 'channel';
+  userId?: string;
+  channelId?: string;
+  serverId?: string;
+}
+
+export interface DesktopNotifyPayload extends DesktopNotifyRoute {
+  title: string;
+  body: string;
+}
+
 export interface DesktopBridge {
   isDesktop: true;
   platform: string;
   setPttKey: (accelerator: string) => Promise<boolean>;
   setMicMode: (mode: DesktopMicMode) => Promise<DesktopMicMode>;
   setMicState: (state: DesktopMicState) => void;
+  // Появилось в клиенте 1.2.0: уведомления поверх всех окон.
+  notify?: (payload: DesktopNotifyPayload) => void;
+  onNotifyClick?: (callback: (route: DesktopNotifyRoute) => void) => () => void;
   // Появилось в клиенте 1.0.7: оверлей канала поверх всех окон.
   setOverlayState?: (state: DesktopOverlayState | null) => void;
   // Появилось в клиенте 1.0.8: настройки оверлея из окна настроек.

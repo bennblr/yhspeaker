@@ -7,6 +7,7 @@ import { LabelBadge } from './LabelBadge';
 import { useApp } from '../lib/store';
 import {
   closeDirectChat,
+  closeDmScreen,
   loadDmHistory,
   sendDirectMessage,
 } from '../lib/actions';
@@ -16,6 +17,7 @@ function sameDay(a: number, b: number): boolean {
   return new Date(a).toDateString() === new Date(b).toDateString();
 }
 
+const GROUP_GAP = 5 * 60 * 1000;
 const EMPTY_MESSAGES: DirectMessage[] = [];
 
 export function DirectChat({ peer }: { peer: DmParticipant }) {
@@ -59,13 +61,13 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[#0b0e14]">
-      <header className="flex h-16 shrink-0 items-center gap-3 border-b border-line bg-panel/50 px-3 sm:px-5">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[#0b0e14]">
+      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line bg-panel/40 px-3 sm:px-4">
         <button
           type="button"
           className="icon-btn md:hidden"
           onClick={closeDirectChat}
-          aria-label="Вернуться к каналу"
+          aria-label="К списку чатов"
         >
           <ArrowLeft className="h-4 w-4" />
         </button>
@@ -84,7 +86,7 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
         <button
           type="button"
           className="btn-ghost hidden h-8 px-3 text-xs md:flex"
-          onClick={closeDirectChat}
+          onClick={closeDmScreen}
         >
           К каналу
         </button>
@@ -97,7 +99,7 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
           if (!el) return;
           stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
         }}
-        className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
+        className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6"
       >
         {messages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted">
@@ -110,85 +112,92 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
             </p>
           </div>
         ) : (
-          <div className="space-y-0.5">
+          <div className="mx-auto w-full max-w-3xl">
             {messages.map((message, index) => {
               const previous = messages[index - 1];
+              const next = messages[index + 1];
               const newDay = !previous || !sameDay(previous.ts, message.ts);
               const grouped =
                 !newDay &&
-                previous &&
+                previous !== undefined &&
                 previous.from.id === message.from.id &&
-                message.ts - previous.ts < 5 * 60 * 1000;
+                message.ts - previous.ts < GROUP_GAP;
+              const lastInGroup =
+                next === undefined ||
+                !sameDay(next.ts, message.ts) ||
+                next.from.id !== message.from.id ||
+                next.ts - message.ts >= GROUP_GAP;
               const own = message.from.id === me?.id;
               return (
                 <div key={message.id}>
                   {newDay && (
-                    <div className="my-3 flex items-center gap-3">
-                      <div className="h-px flex-1 bg-line" />
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">
+                    <div className="my-4 flex justify-center">
+                      <span className="rounded-full bg-black/30 px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
                         {formatDate(message.ts)}
                       </span>
-                      <div className="h-px flex-1 bg-line" />
                     </div>
                   )}
                   <div
                     className={cn(
-                      'group relative flex gap-3 rounded-lg px-2 py-1 transition hover:bg-white/[0.025]',
-                      grouped ? 'mt-0' : 'mt-2',
+                      'flex items-end gap-2',
+                      own ? 'justify-end' : 'justify-start',
+                      grouped ? 'mt-0.5' : newDay ? 'mt-1' : 'mt-2.5',
                     )}
                   >
-                    {grouped ? (
-                      <div className="w-8 shrink-0 pt-1 text-right text-[10px] text-transparent group-hover:text-muted">
-                        {formatTime(message.ts)}
+                    {!own && (
+                      <div className="w-8 shrink-0">
+                        {lastInGroup && (
+                          <Avatar
+                            id={message.from.id}
+                            name={message.from.displayName}
+                            size="sm"
+                          />
+                        )}
                       </div>
-                    ) : (
-                      <Avatar
-                        id={message.from.id}
-                        name={message.from.displayName}
-                        size="sm"
-                      />
                     )}
-                    <div className="min-w-0 flex-1">
-                      {!grouped && (
-                        <div className="mb-0.5 flex flex-wrap items-baseline gap-2">
+                    <div
+                      className={cn(
+                        'relative min-w-0 max-w-[82%] px-3 py-1.5 text-sm leading-relaxed shadow-sm sm:max-w-[70%]',
+                        own
+                          ? 'rounded-2xl border border-accent/40 bg-accent/85 text-white'
+                          : 'rounded-2xl border border-line bg-panel2 text-slate-100',
+                        own && lastInGroup ? 'rounded-br-md' : '',
+                        !own && lastInGroup ? 'rounded-bl-md' : '',
+                      )}
+                    >
+                      {!own && !grouped && (
+                        <div className="mb-0.5 flex flex-wrap items-center gap-1.5">
                           <span
                             className={cn(
-                              'text-[13px] font-semibold',
-                              own
+                              'text-[12px] font-semibold',
+                              message.from.role === 'admin'
                                 ? 'text-accent'
-                                : message.from.role === 'admin'
-                                  ? 'text-accent'
-                                  : message.from.role === 'moderator'
-                                    ? 'text-ok'
-                                    : message.from.role === 'guest'
-                                      ? 'text-amber-300'
-                                      : 'text-slate-100',
+                                : message.from.role === 'moderator'
+                                  ? 'text-ok'
+                                  : message.from.role === 'guest'
+                                    ? 'text-amber-300'
+                                    : 'text-slate-100',
                             )}
                           >
                             {message.from.displayName}
                           </span>
                           <LabelBadge label={message.from.label} />
-                          {message.from.role === 'admin' && (
-                            <span className="flex items-center gap-1 rounded bg-accent/15 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider text-accent">
-                              <Shield className="h-2.5 w-2.5" />
-                              админ
-                            </span>
-                          )}
-                          {message.from.role === 'moderator' && (
-                            <span className="flex items-center gap-1 rounded bg-ok/15 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider text-ok">
-                              <ShieldCheck className="h-2.5 w-2.5" />
-                              модер
-                            </span>
-                          )}
-                          {message.from.role === 'guest' && (
-                            <span className="rounded bg-amber-400/10 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
-                              гость
-                            </span>
-                          )}
-                          <span className="text-[10px] text-muted">{formatTime(message.ts)}</span>
                         </div>
                       )}
-                      <ChatText text={message.text} />
+                      <div className="flex flex-wrap items-end gap-x-2">
+                        <ChatText
+                          text={message.text}
+                          className={cn('min-w-0', own ? 'text-white' : 'text-slate-200')}
+                        />
+                        <span
+                          className={cn(
+                            'ml-auto shrink-0 select-none self-end whitespace-nowrap text-[10px]',
+                            own ? 'text-white/65' : 'text-muted',
+                          )}
+                        >
+                          {formatTime(message.ts)}
+                        </span>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -199,7 +208,7 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
       </div>
 
       <div className="border-t border-line p-3">
-        <div className="flex items-end gap-2 rounded-xl border border-line bg-panel2 px-3 py-2 focus-within:border-accent/60">
+        <div className="mx-auto flex max-w-3xl items-end gap-2 rounded-2xl border border-line bg-panel2 px-3 py-2 focus-within:border-accent/60">
           <textarea
             ref={inputRef}
             value={text}
@@ -219,13 +228,13 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
             type="button"
             onClick={submit}
             disabled={!text.trim()}
-            className="icon-btn h-8 w-8 text-accent hover:bg-accent/15 disabled:opacity-40"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white transition hover:bg-accent/85 disabled:opacity-40"
             title="Отправить (Enter)"
           >
             <Send className="h-4 w-4" />
           </button>
         </div>
-        <p className="mt-1.5 px-1 text-[10px] text-muted/70">
+        <p className="mx-auto mt-1.5 max-w-3xl px-1 text-[10px] text-muted/70">
           Enter — отправить · Shift + Enter — новая строка
         </p>
       </div>

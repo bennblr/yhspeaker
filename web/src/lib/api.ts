@@ -32,6 +32,8 @@ async function request<T>(path: string, options: RequestInit = {}, token?: strin
 
 export const api = {
   config: () => request<PublicServerConfig>('/api/config'),
+  session: () => request<{ token: string }>('/api/session'),
+  logout: () => request<{ ok: boolean }>('/api/logout', { method: 'POST' }),
   login: (username: string, password: string) =>
     request<{ token: string }>('/api/login', {
       method: 'POST',

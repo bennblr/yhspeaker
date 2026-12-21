@@ -1,10 +1,16 @@
 import { useEffect, useState } from 'react';
 import { ExternalLink, Play, X } from 'lucide-react';
 import { isImageUrl, splitChatText, youtubeVideoId } from '../lib/chatMedia';
+import { cn } from '../lib/utils';
 
-export function ChatText({ text }: { text: string }) {
+export function ChatText({ text, className }: { text: string; className?: string }) {
   return (
-    <div className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-slate-300">
+    <div
+      className={cn(
+        'whitespace-pre-wrap break-words text-[13.5px] leading-relaxed',
+        className ?? 'text-slate-300',
+      )}
+    >
       {splitChatText(text).map((token, index) => {
         if (token.type === 'text') return <span key={index}>{token.text}</span>;
         const videoId = youtubeVideoId(token.href);

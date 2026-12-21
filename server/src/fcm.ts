@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { DmParticipant } from '@tsds/shared';
+import type { NotifyEvent } from '@tsds/shared';
 import type { Store } from './store.js';
 
 const MAX_BODY = 180;
@@ -58,12 +58,7 @@ export class FcmService {
     this.store.removeFcmToken(userId, token);
   }
 
-  async notifyDirectMessage(
-    toUserId: string,
-    from: DmParticipant,
-    text: string,
-    ts: number,
-  ): Promise<void> {
+  async notify(toUserId: string, event: NotifyEvent): Promise<void> {
     if (!this.account) return;
     const tokens = this.store.fcmTokens(toUserId);
     if (tokens.length === 0) return;
@@ -76,9 +71,9 @@ export class FcmService {
       return;
     }
 
-    const body = truncate(text);
+    const body = truncate(event.body);
     await Promise.all(
-      tokens.map((item) => this.send(token, item.token, toUserId, from, body, ts)),
+      tokens.map((item) => this.send(token, item.token, toUserId, event, body)),
     );
   }
 
@@ -136,31 +131,36 @@ export class FcmService {
     accessToken: string,
     deviceToken: string,
     toUserId: string,
-    from: DmParticipant,
+    event: NotifyEvent,
     body: string,
-    ts: number,
   ): Promise<void> {
     const account = this.account;
     if (!account) return;
 
+    const data: Record<string, string> = {
+      type: event.type,
+      ts: String(event.ts),
+    };
+    if (event.userId) data.userId = event.userId;
+    if (event.channelId) data.channelId = event.channelId;
+    if (event.channelName) data.channelName = event.channelName;
+    if (event.serverId) data.serverId = event.serverId;
+
     const message = {
       message: {
         token: deviceToken,
-        notification: { title: from.displayName, body },
-        data: {
-          type: 'dm',
-          userId: from.id,
-          ts: String(ts),
-        },
+        notification: { title: event.title, body },
+        data,
         android: {
           priority: 'high',
           ttl: '86400s',
           notification: {
-            channel_id: 'dm',
+            channel_id: event.type === 'dm' ? 'dm' : 'messages',
             icon: 'ic_stat_la2speak',
             color: '#6366f1',
             sound: 'default',
-            click_action: 'ru.la2speak.mobile.OPEN_DM',
+            click_action:
+              event.type === 'dm' ? 'ru.la2speak.mobile.OPEN_DM' : 'ru.la2speak.mobile.OPEN_CHANNEL',
           },
         },
       },

@@ -58,10 +58,20 @@ export interface PlatformSystem {
   } | null;
 }
 
+export interface PlatformAdmin {
+  login: string;
+  name: string;
+  owner: boolean;
+  createdAt: number;
+  createdBy?: string;
+  self: boolean;
+}
+
 export interface PlatformOverview {
   servers: PlatformServer[];
   meta: PlatformMeta;
   system: PlatformSystem;
+  me: PlatformAdmin;
 }
 
 export interface TenantCredentials {
@@ -72,6 +82,21 @@ export interface TenantCredentials {
 export interface CreateServerResponse {
   server: PlatformServer;
   credentials: TenantCredentials;
+}
+
+export interface PlatformStandalone {
+  id: string;
+  tenantId: string;
+  serverId: string;
+  name: string;
+  slug: string;
+  domain: string;
+  ownerId: string;
+  ownerName: string;
+  memberCount: number;
+  createdAt: number;
+  tenantName: string;
+  tenantRunning: boolean;
 }
 
 export class PlatformApiError extends Error {
@@ -120,7 +145,7 @@ async function request<T>(path: string, options: RequestInit = {}, token?: strin
 
 export const platformApi = {
   login: (login: string, password: string) =>
-    request<{ token: string; admin: { login: string } }>('/login', {
+    request<{ token: string; admin: PlatformAdmin }>('/login', {
       method: 'POST',
       body: JSON.stringify({ login, password }),
     }),
@@ -180,6 +205,36 @@ export const platformApi = {
     request<{ ok: boolean; archivedTo: string | null }>(
       `/servers/${encodeURIComponent(id)}`,
       { method: 'DELETE', body: JSON.stringify({ confirmName }) },
+      token,
+    ),
+  standalones: (token: string) =>
+    request<{ standalones: PlatformStandalone[] }>('/standalones', {}, token),
+  admins: (token: string) => request<{ admins: PlatformAdmin[] }>('/admins', {}, token),
+  addAdmin: (
+    token: string,
+    body: { login: string; name?: string; password: string },
+  ) =>
+    request<{ admin: PlatformAdmin }>(
+      '/admins',
+      { method: 'POST', body: JSON.stringify(body) },
+      token,
+    ),
+  removeAdmin: (token: string, login: string) =>
+    request<{ ok: boolean }>(
+      `/admins/${encodeURIComponent(login)}`,
+      { method: 'DELETE' },
+      token,
+    ),
+  renameStandalone: (token: string, id: string, name: string) =>
+    request<{ standalone: PlatformStandalone }>(
+      `/standalones/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: JSON.stringify({ name }) },
+      token,
+    ),
+  deleteStandalone: (token: string, id: string) =>
+    request<{ ok: boolean }>(
+      `/standalones/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
       token,
     ),
 };

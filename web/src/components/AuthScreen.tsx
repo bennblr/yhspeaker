@@ -13,6 +13,7 @@ import {
 import { api, type PublicServerConfig } from '../lib/api';
 import { loginWithToken } from '../lib/actions';
 import { cn, serverLabel } from '../lib/utils';
+import { AndroidDownloadBanner } from './AndroidDownloadBanner';
 
 type Tab = 'login' | 'register' | 'guest';
 
@@ -316,6 +317,8 @@ export function AuthScreen({ config }: { config: PublicServerConfig | null }) {
               {tab === 'login' ? 'Войти' : tab === 'register' ? 'Создать аккаунт' : 'Войти гостем'}
             </button>
           </form>
+
+          <AndroidDownloadBanner variant="card" className="mt-4" />
         </div>
       </div>
     </div>

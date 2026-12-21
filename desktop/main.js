@@ -59,6 +59,17 @@ let overlaySaveTimer = null;
 let overlayEditTimer = null;
 // Источник, выбранный в окне «Показать экран»; следующий getDisplayMedia заберёт его.
 let pendingDisplaySourceId = null;
+// Всплывающие уведомления поверх всех окон: отдельное окно справа внизу.
+let toastWindow = null;
+let toastReady = false;
+let toastCurrent = null;
+let toastQueue = [];
+let toastTimer = null;
+let toastSeq = 0;
+const TOAST_WIDTH = 360;
+const TOAST_HEIGHT = 104;
+const TOAST_DURATION = 6500;
+const TOAST_GAP = 16;
 const OVERLAY_WIDTH = 200;
 const OVERLAY_ROW = 24;
 const OVERLAY_EDIT_BAR = 30;
@@ -308,6 +319,7 @@ function createMainWindow(serverUrl) {
     mainWindow = null;
     sendPtt(false);
     destroyOverlay();
+    destroyToast();
   });
 
   void mainWindow.loadURL(serverUrl);
@@ -538,6 +550,162 @@ function overlayConfig() {
     fontSize: sanitizeOverlayFontSize(stored.overlayFontSize),
     color: sanitizeOverlayColor(stored.overlayColor),
   };
+}
+
+function sanitizeToastPayload(value) {
+  if (!value || typeof value !== 'object') return null;
+  const type = value.type === 'mention' || value.type === 'channel' ? value.type : 'dm';
+  const title = typeof value.title === 'string' ? value.title.trim().slice(0, 120) : '';
+  const body = typeof value.body === 'string' ? value.body.slice(0, 400) : '';
+  if (!title && !body) return null;
+  const route = {
+    type,
+    title: title || 'Новое сообщение',
+    body,
+  };
+  if (typeof value.userId === 'string' && value.userId) route.userId = value.userId.slice(0, 80);
+  if (typeof value.channelId === 'string' && value.channelId) {
+    route.channelId = value.channelId.slice(0, 80);
+  }
+  if (typeof value.serverId === 'string' && value.serverId) {
+    route.serverId = value.serverId.slice(0, 80);
+  }
+  return route;
+}
+
+function toastRoute(payload) {
+  return {
+    type: payload.type,
+    userId: payload.userId,
+    channelId: payload.channelId,
+    serverId: payload.serverId,
+  };
+}
+
+function ensureToastWindow() {
+  if (toastWindow && !toastWindow.isDestroyed()) return toastWindow;
+  toastReady = false;
+  toastWindow = new BrowserWindow({
+    width: TOAST_WIDTH,
+    height: TOAST_HEIGHT,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    show: false,
+    focusable: false,
+    alwaysOnTop: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'toast-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+  // Тот же уровень, что у оверлея: уведомление видно поверх игр и панели задач.
+  toastWindow.setAlwaysOnTop(true, 'screen-saver');
+  toastWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  toastWindow.on('closed', () => {
+    toastWindow = null;
+    toastReady = false;
+  });
+  toastWindow.webContents.on('did-finish-load', () => {
+    toastReady = true;
+    if (toastCurrent) {
+      toastWindow?.webContents.send('toast:show', {
+        ...toastCurrent.payload,
+        duration: TOAST_DURATION,
+      });
+    }
+  });
+  void toastWindow.loadFile(path.join(__dirname, 'toast.html'));
+  return toastWindow;
+}
+
+function positionToastWindow(win) {
+  const { workArea } = screen.getPrimaryDisplay();
+  win.setBounds({
+    x: Math.round(workArea.x + workArea.width - TOAST_WIDTH - TOAST_GAP),
+    y: Math.round(workArea.y + workArea.height - TOAST_HEIGHT - TOAST_GAP),
+    width: TOAST_WIDTH,
+    height: TOAST_HEIGHT,
+  });
+}
+
+function presentNextToast() {
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  if (toastQueue.length === 0) {
+    toastCurrent = null;
+    if (toastWindow && !toastWindow.isDestroyed() && toastWindow.isVisible()) {
+      toastWindow.hide();
+    }
+    return;
+  }
+  toastCurrent = toastQueue.shift();
+  const win = ensureToastWindow();
+  positionToastWindow(win);
+  win.setAlwaysOnTop(true, 'screen-saver');
+  if (toastReady) {
+    win.webContents.send('toast:show', {
+      ...toastCurrent.payload,
+      duration: TOAST_DURATION,
+    });
+  }
+  if (!win.isVisible()) win.showInactive();
+  toastTimer = setTimeout(dismissToast, TOAST_DURATION);
+}
+
+function dismissToast() {
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  toastCurrent = null;
+  if (toastWindow && !toastWindow.isDestroyed() && toastWindow.isVisible()) {
+    toastWindow.hide();
+  }
+  if (toastQueue.length > 0) setTimeout(presentNextToast, 180);
+}
+
+function showToast(value) {
+  const payload = sanitizeToastPayload(value);
+  if (!payload) return;
+  toastQueue.push({ id: ++toastSeq, payload });
+  // Не копим бесконечную очередь, если пользователь отошёл.
+  while (toastQueue.length > 12) toastQueue.shift();
+  if (!toastCurrent) presentNextToast();
+}
+
+function handleToastClick() {
+  const current = toastCurrent;
+  if (!current) return;
+  dismissToast();
+  showMainWindow();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('notify:clicked', toastRoute(current.payload));
+  }
+}
+
+function destroyToast() {
+  toastQueue = [];
+  toastCurrent = null;
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  if (toastWindow && !toastWindow.isDestroyed()) toastWindow.destroy();
+  toastWindow = null;
+  toastReady = false;
 }
 
 function syncOverlayMenu() {
@@ -989,6 +1157,13 @@ ipcMain.on('overlay:set-state', (_event, value) => {
   overlayState = sanitizeOverlayState(value);
   applyOverlay();
 });
+
+ipcMain.on('notify:show', (_event, payload) => {
+  if (quitting) return;
+  showToast(payload);
+});
+
+ipcMain.on('toast:clicked', () => handleToastClick());
 
 ipcMain.handle('screen:get-sources', async () => {
   const sources = await desktopCapturer.getSources({

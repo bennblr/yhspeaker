@@ -198,24 +198,41 @@ export async function syncPushSubscription(token: string): Promise<void> {
   }
 }
 
+export interface PushRouteMessage {
+  type: string;
+  userId?: string;
+  channelId?: string;
+  serverId?: string;
+}
+
 // Service worker присылает события клику по уведомлению и приходу сообщения,
 // пока приложение открыто.
 export function listenPushMessages(
-  handler: (message: { type: string; userId: string }) => void,
+  handler: (message: PushRouteMessage) => void,
 ): () => void {
   if (!('serviceWorker' in navigator)) return () => undefined;
+  const readString = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
   const listener = (event: MessageEvent) => {
-    const data = event.data as { type?: unknown; userId?: unknown } | null;
-    if (!data || typeof data.type !== 'string' || typeof data.userId !== 'string') return;
-    if (!data.userId) return;
-    handler({ type: data.type, userId: data.userId });
+    const data = event.data as Record<string, unknown> | null;
+    if (!data || typeof data.type !== 'string') return;
+    if (!data.type.startsWith('notify:')) return;
+    handler({
+      type: data.type,
+      userId: readString(data.userId),
+      channelId: readString(data.channelId),
+      serverId: readString(data.serverId),
+    });
   };
   navigator.serviceWorker.addEventListener('message', listener);
   return () => navigator.serviceWorker.removeEventListener('message', listener);
 }
 
-export function pushNotificationTarget(): string | null {
+export function pushNotificationTarget(): PushRouteMessage | null {
   const params = new URLSearchParams(window.location.search);
-  const userId = params.get('dm');
-  return userId && userId.length > 0 ? userId : null;
+  const dm = params.get('dm');
+  const channel = params.get('channel');
+  const server = params.get('server');
+  if (dm) return { type: 'notify:open', userId: dm };
+  if (channel) return { type: 'notify:open', channelId: channel, serverId: server ?? undefined };
+  return null;
 }

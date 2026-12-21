@@ -4,6 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import {
   APP_VERSION,
@@ -16,9 +17,9 @@ import {
 import { PlatformAuth } from './auth.js';
 import { config } from './config.js';
 import { decryptSecret, encryptSecret, randomPassword, randomToken } from './crypto.js';
-import { DomainError, normalizeDomain, normalizeHostHeader, slugifyHostLabel } from './domain.js';
+import { DomainError, baseDomainFor, normalizeDomain, normalizeHostHeader, slugifyHostLabel } from './domain.js';
 import { forwardHttp, forwardUpgrade } from './proxy.js';
-import { PlatformStore, type TenantRecord } from './store.js';
+import { PlatformStore, type AdminRecord, type StandaloneRecord, type TenantRecord } from './store.js';
 import { TenantSupervisor } from './supervisor.js';
 
 class HttpError extends Error {
@@ -31,7 +32,7 @@ class HttpError extends Error {
 }
 
 const store = new PlatformStore(config.dataDir, config.adminLogin, config.adminPassword);
-const auth = new PlatformAuth(config.jwtSecret, store.adminLogin);
+const auth = new PlatformAuth(config.jwtSecret);
 const supervisor = new TenantSupervisor(config, store, (tenant) =>
   decryptSecret(tenant.adminPasswordEnc, config.secretKey),
 );
@@ -71,18 +72,36 @@ function bearerToken(req: Request): string | null {
   return header?.startsWith('Bearer ') ? header.slice(7) : null;
 }
 
-function requireAdmin(req: Request, _res: Response, next: NextFunction): void {
+function requireAdmin(req: Request, res: Response, next: NextFunction): void {
   const token = bearerToken(req);
   if (!token) {
     next(new HttpError(401, 'Требуется авторизация'));
     return;
   }
   const login = auth.verify(token);
-  if (!login) {
+  // Аккаунт проверяем в хранилище: удалённый администратор теряет доступ сразу.
+  const admin = login ? store.adminByLogin(login) : undefined;
+  if (!admin) {
     next(new HttpError(401, 'Сессия истекла, войдите заново'));
     return;
   }
+  res.locals.admin = admin;
   next();
+}
+
+function currentAdmin(res: Response): AdminRecord {
+  return res.locals.admin as AdminRecord;
+}
+
+function publicAdmin(admin: AdminRecord, selfLogin: string) {
+  return {
+    login: admin.login,
+    name: admin.name,
+    owner: Boolean(admin.owner),
+    createdAt: admin.createdAt,
+    createdBy: admin.createdBy,
+    self: admin.login.toLowerCase() === selfLogin.toLowerCase(),
+  };
 }
 
 function cleanDomains(raw: string[], exceptId?: string): string[] {
@@ -91,12 +110,67 @@ function cleanDomains(raw: string[], exceptId?: string): string[] {
     if (config.publicHost && domain === config.publicHost) {
       throw new HttpError(400, `Домен ${domain} занят панелью платформы`);
     }
+    if (store.standaloneByDomain(domain)) {
+      throw new HttpError(409, `Домен ${domain} занят самостоятельным сервером`);
+    }
     const owner = store.domainOwner(domain, exceptId);
     if (owner) {
       throw new HttpError(409, `Домен ${domain} уже привязан к серверу «${owner.name}»`);
     }
   }
   return domains;
+}
+
+function standaloneSuffix(tenant: TenantRecord): string {
+  if (config.tenantDomainSuffix) return config.tenantDomainSuffix;
+  return baseDomainFor(tenant.domains, config.publicHost);
+}
+
+const STANDALONE_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])$/;
+
+function normalizeStandaloneSlug(raw: string): string | null {
+  const slug = raw.trim().toLowerCase();
+  return STANDALONE_SLUG_RE.test(slug) ? slug : null;
+}
+
+function allocateStandaloneDomain(
+  tenant: TenantRecord,
+  name: string,
+  requestedSlug?: string,
+): { domain: string; slug: string } {
+  const suffix = standaloneSuffix(tenant);
+  if (!suffix) {
+    throw new HttpError(409, 'Самостоятельные серверы недоступны: не настроен домен платформы');
+  }
+  const taken = (candidate: string) =>
+    candidate === config.publicHost ||
+    Boolean(store.serverByDomain(candidate)) ||
+    Boolean(store.standaloneByDomain(candidate)) ||
+    tenant.domains.includes(candidate) ||
+    Boolean(store.domainOwner(candidate));
+  if (requestedSlug) {
+    const slug = normalizeStandaloneSlug(requestedSlug);
+    if (!slug) {
+      throw new HttpError(400, 'Ссылка: 2–32 символа, латиница, цифры и дефис');
+    }
+    const domain = `${slug}.${suffix}`;
+    if (taken(domain)) {
+      throw new HttpError(409, `Ссылка ${domain} уже занята — выберите другую`);
+    }
+    return { domain, slug };
+  }
+  const base = slugifyHostLabel(name) || 'server';
+  let slug = base;
+  let domain = `${slug}.${suffix}`;
+  for (let index = 2; index < 100 && taken(domain); index += 1) {
+    slug = `${base}-${index}`;
+    domain = `${slug}.${suffix}`;
+  }
+  if (taken(domain)) {
+    slug = `${base}-${crypto.randomBytes(2).toString('hex')}`;
+    domain = `${slug}.${suffix}`;
+  }
+  return { domain, slug };
 }
 
 function defaultTenantDomains(name: string): string[] {
@@ -379,22 +453,27 @@ platformApi.post(
   wrap(async (req, res) => {
     checkLoginRateLimit(`login:${req.ip}`);
     const body = parseBody(loginSchema, req.body);
-    if (body.login !== store.adminLogin || !store.verifyAdminPassword(body.password)) {
+    if (!store.verifyAdminPassword(body.login, body.password)) {
       throw new HttpError(401, 'Неверный логин или пароль');
     }
-    res.json({ token: auth.sign(), admin: { login: store.adminLogin } });
+    const admin = store.adminByLogin(body.login);
+    if (!admin) throw new HttpError(401, 'Неверный логин или пароль');
+    res.json({ token: auth.sign(admin.login), admin: publicAdmin(admin, admin.login) });
   }),
 );
 
 platformApi.get('/me', requireAdmin, (_req, res) => {
-  res.json({ admin: { login: store.adminLogin } });
+  const me = currentAdmin(res);
+  res.json({ admin: publicAdmin(me, me.login) });
 });
 
 platformApi.get('/overview', requireAdmin, (_req, res) => {
+  const me = currentAdmin(res);
   res.json({
     servers: store.servers().map(serverView),
     meta: platformMeta(),
     system: systemMetrics(),
+    me: publicAdmin(me, me.login),
   });
 });
 
@@ -588,11 +667,345 @@ platformApi.post(
   '/account/password',
   requireAdmin,
   wrap(async (req, res) => {
+    const me = currentAdmin(res);
     const body = parseBody(passwordSchema, req.body);
-    if (!store.verifyAdminPassword(body.currentPassword)) {
+    if (!store.verifyAdminPassword(me.login, body.currentPassword)) {
       throw new HttpError(400, 'Текущий пароль неверен');
     }
-    store.setAdminPassword(body.newPassword);
+    store.setAdminPassword(me.login, body.newPassword);
+    res.json({ ok: true });
+  }),
+);
+
+const createAdminSchema = z.object({
+  login: z
+    .string()
+    .trim()
+    .min(3, 'Логин: минимум 3 символа')
+    .max(32, 'Логин: максимум 32 символа')
+    .regex(/^[a-zA-Z0-9_.-]+$/, 'Логин: латиница, цифры, точка, дефис и подчёркивание'),
+  name: z.string().trim().max(32, 'Имя: максимум 32 символа').optional(),
+  password: z.string().min(8, 'Пароль: минимум 8 символов').max(100),
+});
+
+platformApi.get('/admins', requireAdmin, (_req, res) => {
+  const me = currentAdmin(res);
+  res.json({ admins: store.admins().map((admin) => publicAdmin(admin, me.login)) });
+});
+
+platformApi.post(
+  '/admins',
+  requireAdmin,
+  wrap(async (req, res) => {
+    const me = currentAdmin(res);
+    const body = parseBody(createAdminSchema, req.body);
+    if (store.adminByLogin(body.login)) {
+      throw new HttpError(409, 'Администратор с таким логином уже есть');
+    }
+    const created = store.addAdmin({
+      login: body.login,
+      name: body.name ?? '',
+      password: body.password,
+      createdBy: me.login,
+    });
+    if (!created) throw new HttpError(409, 'Администратор с таким логином уже есть');
+    res.status(201).json({ admin: publicAdmin(created, me.login) });
+  }),
+);
+
+platformApi.delete(
+  '/admins/:login',
+  requireAdmin,
+  wrap(async (req, res) => {
+    const me = currentAdmin(res);
+    const target = store.adminByLogin(req.params.login);
+    if (!target) throw new HttpError(404, 'Администратор не найден');
+    if (target.login.toLowerCase() === me.login.toLowerCase()) {
+      throw new HttpError(400, 'Нельзя удалить собственный аккаунт');
+    }
+    if (target.owner) throw new HttpError(400, 'Главного администратора удалить нельзя');
+    if (store.admins().length <= 1) {
+      throw new HttpError(400, 'Нельзя удалить последнего администратора');
+    }
+    store.removeAdmin(target.login);
+    res.json({ ok: true });
+  }),
+);
+
+app.use('/api/platform', platformApi);
+
+// ---------- internal API для процессов тенантов ----------
+
+const standaloneCreateSchema = z.object({
+  serverId: z.string().trim().min(1).max(128),
+  name: z.string().trim().min(2).max(48),
+  ownerId: z.string().trim().min(1).max(128),
+  ownerName: z.string().trim().max(64).default(''),
+  slug: z.string().trim().max(64).optional(),
+});
+
+const standalonePatchSchema = z.object({
+  name: z.string().trim().min(2).max(48).optional(),
+  memberCount: z.number().int().min(0).max(1_000_000).optional(),
+  ownerId: z.string().trim().min(1).max(128).optional(),
+  ownerName: z.string().trim().max(64).optional(),
+});
+
+const adminStandaloneSchema = z.object({
+  name: z.string().trim().min(2, 'Название: минимум 2 символа').max(48),
+});
+
+function internalTenant(req: Request): TenantRecord {
+  const raw = req.headers['x-tenant-token'];
+  const token = Array.isArray(raw) ? raw[0] : raw;
+  const tenant = token ? store.serverByInternalToken(token) : undefined;
+  if (!tenant) throw new HttpError(401, 'Недействительный токен тенанта');
+  return tenant;
+}
+
+const internalApi = express.Router();
+internalApi.use(express.json({ limit: '32kb' }));
+
+internalApi.get('/standalones', (req, res) => {
+  const tenant = internalTenant(req);
+  res.json({
+    standalones: store.standalonesOfTenant(tenant.id),
+    primaryDomain: tenant.domains[0] ?? '',
+    domains: tenant.domains,
+    domainSuffix: standaloneSuffix(tenant),
+  });
+});
+
+internalApi.post('/standalones', (req, res) => {
+  const tenant = internalTenant(req);
+  const body = parseBody(standaloneCreateSchema, req.body);
+  const existing = store.standaloneByServerId(tenant.id, body.serverId);
+  if (existing) {
+    res.json({ standalone: existing });
+    return;
+  }
+  const { domain, slug } = allocateStandaloneDomain(tenant, body.name, body.slug);
+  const record: StandaloneRecord = {
+    id: crypto.randomUUID(),
+    tenantId: tenant.id,
+    serverId: body.serverId,
+    name: body.name,
+    slug,
+    domain,
+    ownerId: body.ownerId,
+    ownerName: body.ownerName,
+    memberCount: 1,
+    createdAt: Date.now(),
+  };
+  res.status(201).json({ standalone: store.addStandalone(record) });
+});
+
+internalApi.patch('/standalones/:serverId', (req, res) => {
+  const tenant = internalTenant(req);
+  const record = store.standaloneByServerId(tenant.id, req.params.serverId);
+  if (!record) throw new HttpError(404, 'Самостоятельный сервер не найден');
+  const body = parseBody(standalonePatchSchema, req.body);
+  res.json({ standalone: store.updateStandalone(record.id, body) });
+});
+
+internalApi.delete('/standalones/:serverId', (req, res) => {
+  const tenant = internalTenant(req);
+  const record = store.standaloneByServerId(tenant.id, req.params.serverId);
+  if (record) store.removeStandalone(record.id);
+  res.json({ ok: true });
+});
+
+const verifyAdminSchema = z.object({
+  login: z.string().trim().min(1).max(64),
+  password: z.string().min(1).max(200),
+});
+
+const adminCheckSchema = z.object({
+  login: z.string().trim().min(1).max(64),
+});
+
+const ssoTicketSchema = z.object({
+  login: z.string().trim().min(1).max(64),
+  domain: z.string().trim().min(1).max(255),
+});
+
+function publicPlatformAdmin(admin: AdminRecord): {
+  login: string;
+  name: string;
+  owner: boolean;
+} {
+  return { login: admin.login, name: admin.name, owner: Boolean(admin.owner) };
+}
+
+// Проверка входа общим администратором из арендатора: пароль проверяет
+// платформа, чтобы общий аккаунт работал на любом сервере.
+internalApi.post(
+  '/admin-verify',
+  wrap(async (req, res) => {
+    const tenant = internalTenant(req);
+    const body = parseBody(verifyAdminSchema, req.body);
+    checkLoginRateLimit(`tenant-verify:${tenant.id}:${body.login.toLowerCase()}`);
+    if (!store.verifyAdminPassword(body.login, body.password)) {
+      throw new HttpError(401, 'Неверный логин или пароль');
+    }
+    const admin = store.adminByLogin(body.login);
+    if (!admin) throw new HttpError(401, 'Неверный логин или пароль');
+    res.json({ ok: true, admin: publicPlatformAdmin(admin) });
+  }),
+);
+
+internalApi.post('/admin-check', (req, res) => {
+  internalTenant(req);
+  const body = parseBody(adminCheckSchema, req.body);
+  const admin = store.adminByLogin(body.login);
+  res.json({ admin: admin ? publicPlatformAdmin(admin) : null });
+});
+
+internalApi.get('/global-servers', (req, res) => {
+  const tenant = internalTenant(req);
+  const servers = [
+    ...store.servers().flatMap((item) => {
+      const domain = item.domains[0];
+      if (!domain) return [];
+      return [
+        {
+          id: `${item.id}:primary`,
+          name: item.name,
+          domain,
+          tenantId: item.id,
+          tenantName: item.name,
+          primary: true,
+          memberCount: 0,
+          running: supervisor.isRunning(item.id),
+        },
+      ];
+    }),
+    ...store.standalones().map((record) => {
+      const parent = store.serverById(record.tenantId);
+      return {
+        id: `${record.tenantId}:${record.serverId}`,
+        name: record.name,
+        domain: record.domain,
+        tenantId: record.tenantId,
+        tenantName: parent?.name ?? '',
+        serverId: record.serverId,
+        memberCount: record.memberCount,
+        running: parent ? supervisor.isRunning(parent.id) : false,
+      };
+    }),
+  ];
+  res.json({ selfTenantId: tenant.id, servers });
+});
+
+internalApi.post('/sso-ticket', (req, res) => {
+  internalTenant(req);
+  const body = parseBody(ssoTicketSchema, req.body);
+  const admin = store.adminByLogin(body.login);
+  if (!admin) throw new HttpError(404, 'Администратор не найден');
+  const targetDomain = normalizeDomain(body.domain);
+  const standalone = store.standaloneByDomain(targetDomain);
+  const targetTenant = standalone
+    ? store.serverById(standalone.tenantId)
+    : store.serverByDomain(targetDomain);
+  if (!targetTenant) throw new HttpError(404, 'Сервер не найден');
+  const ticket = jwt.sign(
+    { kind: 'platform-sso', login: admin.login, name: admin.name },
+    targetTenant.jwtSecret,
+    { expiresIn: '90s' },
+  );
+  res.json({ ticket, domain: targetDomain });
+});
+
+app.use('/api/internal', internalApi);
+
+async function callTenantInternal(
+  tenant: TenantRecord,
+  method: 'PATCH' | 'DELETE',
+  pathSuffix: string,
+  body?: unknown,
+): Promise<{ ok: boolean; status: number; error?: string }> {
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${tenant.httpPort}/api/internal${pathSuffix}`,
+      {
+        method,
+        headers: {
+          'x-internal-token': tenant.internalToken ?? '',
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(6000),
+      },
+    );
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      return {
+        ok: false,
+        status: response.status,
+        error: data.error || `Ошибка сервера (${response.status})`,
+      };
+    }
+    return { ok: true, status: response.status };
+  } catch {
+    return { ok: false, status: 502, error: 'Голосовой сервер недоступен' };
+  }
+}
+
+// Управление самостоятельными серверами из общей админки платформы.
+platformApi.get('/standalones', requireAdmin, (_req, res) => {
+  res.json({
+    standalones: store.standalones().map((record) => {
+      const tenant = store.serverById(record.tenantId);
+      return {
+        ...record,
+        tenantName: tenant?.name ?? '',
+        tenantRunning: Boolean(tenant && supervisor.isRunning(tenant.id)),
+      };
+    }),
+  });
+});
+
+platformApi.patch(
+  '/standalones/:id',
+  requireAdmin,
+  wrap(async (req, res) => {
+    const record = store.standaloneById(req.params.id);
+    if (!record) throw new HttpError(404, 'Самостоятельный сервер не найден');
+    const body = parseBody(adminStandaloneSchema, req.body);
+    const tenant = store.serverById(record.tenantId);
+    if (!tenant) throw new HttpError(404, 'Родительский сервер не найден');
+    if (!supervisor.isRunning(tenant.id)) {
+      throw new HttpError(409, 'Родительский сервер не запущен — переименование невозможно');
+    }
+    const result = await callTenantInternal(
+      tenant,
+      'PATCH',
+      `/servers/${encodeURIComponent(record.serverId)}`,
+      { name: body.name },
+    );
+    if (!result.ok) {
+      throw new HttpError(result.status === 404 ? 404 : 502, result.error ?? 'Не удалось обновить сервер');
+    }
+    const updated = store.updateStandalone(record.id, { name: body.name });
+    res.json({ standalone: updated });
+  }),
+);
+
+platformApi.delete(
+  '/standalones/:id',
+  requireAdmin,
+  wrap(async (req, res) => {
+    const record = store.standaloneById(req.params.id);
+    if (!record) throw new HttpError(404, 'Самостоятельный сервер не найден');
+    const tenant = store.serverById(record.tenantId);
+    if (tenant && supervisor.isRunning(tenant.id)) {
+      await callTenantInternal(
+        tenant,
+        'DELETE',
+        `/servers/${encodeURIComponent(record.serverId)}`,
+      );
+    }
+    store.removeStandalone(record.id);
     res.json({ ok: true });
   }),
 );
@@ -600,8 +1013,6 @@ platformApi.post(
 platformApi.use((_req, res) => {
   res.status(404).json({ error: 'Не найдено' });
 });
-
-app.use('/api/platform', platformApi);
 
 // ---------- ACME / Caddy on-demand TLS ----------
 
@@ -623,7 +1034,7 @@ app.get('/api/tls/ask', (req, res) => {
     res.type('text/plain').send('ok');
     return;
   }
-  if (store.serverByDomain(domain)) {
+  if (store.serverByDomain(domain) || store.standaloneByDomain(domain)) {
     res.type('text/plain').send('ok');
     return;
   }
@@ -767,7 +1178,11 @@ function offlinePage(title: string, message: string, hint: string): string {
 }
 
 function tenantForHost(host: string): TenantRecord | undefined {
-  return host ? store.serverByDomain(host) : undefined;
+  if (!host) return undefined;
+  const direct = store.serverByDomain(host);
+  if (direct) return direct;
+  const standalone = store.standaloneByDomain(host);
+  return standalone ? store.serverById(standalone.tenantId) : undefined;
 }
 
 app.use((req, res) => {

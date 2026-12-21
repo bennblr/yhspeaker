@@ -1,4 +1,4 @@
-const VERSION = 'la2speak-v3';
+const VERSION = 'la2speak-v4';
 const SHELL_CACHE = `${VERSION}-shell`;
 const ASSET_CACHE = `${VERSION}-assets`;
 const SHELL_PATHS = ['/app', '/'];
@@ -109,7 +109,7 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
-// ---------- уведомления о личных сообщениях ----------
+// ---------- уведомления: личные сообщения, упоминания, каналы ----------
 
 function readPushPayload(event) {
   if (!event.data) return null;
@@ -124,17 +124,28 @@ function readPushPayload(event) {
   }
 }
 
+function routeFromPayload(payload) {
+  return {
+    kind: typeof payload.type === 'string' ? payload.type : '',
+    userId: typeof payload.userId === 'string' ? payload.userId : '',
+    channelId: typeof payload.channelId === 'string' ? payload.channelId : '',
+    serverId: typeof payload.serverId === 'string' ? payload.serverId : '',
+  };
+}
+
 self.addEventListener('push', (event) => {
   const payload = readPushPayload(event);
-  if (!payload || payload.type !== 'dm') return;
-  const userId = typeof payload.userId === 'string' ? payload.userId : '';
-  const title = typeof payload.title === 'string' && payload.title ? payload.title : 'Новое сообщение';
+  if (!payload) return;
+  const route = routeFromPayload(payload);
+  if (route.kind !== 'dm' && route.kind !== 'mention' && route.kind !== 'channel') return;
+  const title =
+    typeof payload.title === 'string' && payload.title ? payload.title : 'Новое сообщение';
   const body = typeof payload.body === 'string' ? payload.body : '';
 
   event.waitUntil(
     (async () => {
-      // Открытое приложение само показывает сообщение в интерфейсе —
-      // системное уведомление в этом случае только мешает.
+      // Открытое приложение само показывает уведомление поверх окон —
+      // системное уведомление в этом случае только дублирует его.
       const windows = await self.clients.matchAll({
         type: 'window',
         includeUncontrolled: true,
@@ -143,29 +154,40 @@ self.addEventListener('push', (event) => {
         (client) => client.focused && client.visibilityState === 'visible',
       );
       if (focused) {
-        focused.postMessage({ type: 'dm:received', userId });
+        focused.postMessage({ type: 'notify:received', ...route });
         return;
       }
+      const tag =
+        route.kind === 'dm' && route.userId
+          ? `dm:${route.userId}`
+          : route.channelId
+            ? `ch:${route.channelId}`
+            : route.kind;
       await self.registration.showNotification(title, {
         body,
         lang: 'ru',
         icon: '/icons/icon-192.png',
         badge: '/icons/icon-192.png',
-        tag: userId ? `dm:${userId}` : 'dm',
+        tag,
         renotify: true,
-        data: { userId },
+        data: route,
       });
     })(),
   );
 });
 
 self.addEventListener('notificationclick', (event) => {
-  const userId = event.notification.data?.userId ?? '';
+  const data = event.notification.data || {};
+  const userId = typeof data.userId === 'string' ? data.userId : '';
+  const channelId = typeof data.channelId === 'string' ? data.channelId : '';
+  const serverId = typeof data.serverId === 'string' ? data.serverId : '';
   event.notification.close();
   event.waitUntil(
     (async () => {
       const url = new URL('/app', self.location.origin);
       if (userId) url.searchParams.set('dm', userId);
+      if (channelId) url.searchParams.set('channel', channelId);
+      if (serverId) url.searchParams.set('server', serverId);
       const windows = await self.clients.matchAll({
         type: 'window',
         includeUncontrolled: true,
@@ -173,7 +195,7 @@ self.addEventListener('notificationclick', (event) => {
       for (const client of windows) {
         if (new URL(client.url).origin !== self.location.origin) continue;
         await client.focus();
-        client.postMessage({ type: 'dm:open', userId });
+        client.postMessage({ type: 'notify:open', userId, channelId, serverId });
         return;
       }
       await self.clients.openWindow(url.href);

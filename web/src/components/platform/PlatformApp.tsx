@@ -19,6 +19,7 @@ import {
   Server,
   ShieldCheck,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
@@ -29,9 +30,11 @@ import {
   loadPlatformToken,
   platformApi,
   savePlatformToken,
+  type PlatformAdmin,
   type PlatformMeta,
   type PlatformOverview,
   type PlatformServer,
+  type PlatformStandalone,
   type PlatformStatus,
   type TenantCredentials,
 } from '../../lib/platformApi';
@@ -250,7 +253,7 @@ function CredentialRow({
 
 export function PlatformApp() {
   const [token, setToken] = useState<string | null>(() => loadPlatformToken());
-  const [admin, setAdmin] = useState<string | null>(null);
+  const [me, setMe] = useState<PlatformAdmin | null>(null);
   const [overview, setOverview] = useState<PlatformOverview | null>(null);
   const [booting, setBooting] = useState(Boolean(token));
   const [refreshing, setRefreshing] = useState(false);
@@ -283,6 +286,20 @@ export function PlatformApp() {
 
   const [deleting, setDeleting] = useState<PlatformServer | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState('');
+
+  const [standalones, setStandalones] = useState<PlatformStandalone[]>([]);
+  const [renaming, setRenaming] = useState<PlatformStandalone | null>(null);
+  const [renameName, setRenameName] = useState('');
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [deletingStandalone, setDeletingStandalone] = useState<PlatformStandalone | null>(null);
+
+  const [admins, setAdmins] = useState<PlatformAdmin[]>([]);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [adminLogin, setAdminLogin] = useState('');
+  const [adminName, setAdminName] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [adminBusy, setAdminBusy] = useState(false);
+  const [deletingAdmin, setDeletingAdmin] = useState<PlatformAdmin | null>(null);
 
   const [statsFor, setStatsFor] = useState<PlatformServer | null>(null);
   const [statsDays, setStatsDays] = useState(7);
@@ -321,8 +338,10 @@ export function PlatformApp() {
   const logout = useCallback(() => {
     savePlatformToken(null);
     setToken(null);
-    setAdmin(null);
+    setMe(null);
     setOverview(null);
+    setStandalones([]);
+    setAdmins([]);
     setBooting(false);
     setCredentials(null);
     setCredentialsFor(null);
@@ -333,9 +352,21 @@ export function PlatformApp() {
       if (!token) return;
       if (showSpinner) setRefreshing(true);
       try {
-        const data = await platformApi.overview(token);
+        const [data, standaloneData, adminData] = await Promise.all([
+          platformApi.overview(token),
+          platformApi
+            .standalones(token)
+            .then((result) => result.standalones)
+            .catch(() => null),
+          platformApi
+            .admins(token)
+            .then((result) => result.admins)
+            .catch(() => null),
+        ]);
         setOverview(data);
-        setAdmin(data.meta.adminLogin);
+        setMe(data.me);
+        if (standaloneData) setStandalones(standaloneData);
+        if (adminData) setAdmins(adminData);
       } catch (error) {
         if (error instanceof PlatformApiError && error.status === 401) {
           logout();
@@ -379,7 +410,7 @@ export function PlatformApp() {
       const result = await platformApi.login(loginName.trim(), loginPassword);
       savePlatformToken(result.token);
       setToken(result.token);
-      setAdmin(result.admin.login);
+      setMe(result.admin);
       setLoginPassword('');
       setBooting(true);
     } catch (error) {
@@ -518,6 +549,85 @@ export function PlatformApp() {
     }
   }
 
+  async function submitRenameStandalone(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!token || !renaming || renameBusy) return;
+    const name = renameName.trim();
+    if (name.length < 2) return;
+    setRenameBusy(true);
+    try {
+      await platformApi.renameStandalone(token, renaming.id, name);
+      setRenaming(null);
+      setNotice({ kind: 'ok', text: `Сервер переименован в «${name}»` });
+      await load();
+    } catch (error) {
+      setNotice({ kind: 'error', text: errorText(error) });
+    } finally {
+      setRenameBusy(false);
+    }
+  }
+
+  async function deleteStandalone(record: PlatformStandalone): Promise<void> {
+    if (!token || busy) return;
+    setBusy(`standalone-delete:${record.id}`);
+    try {
+      await platformApi.deleteStandalone(token, record.id);
+      setDeletingStandalone(null);
+      setNotice({ kind: 'ok', text: `Самостоятельный сервер «${record.name}» удалён` });
+      await load();
+    } catch (error) {
+      setNotice({ kind: 'error', text: errorText(error) });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function openCreateAdmin(): void {
+    setAdminLogin('');
+    setAdminName('');
+    setAdminPassword('');
+    setAdminOpen(true);
+  }
+
+  async function submitCreateAdmin(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!token || adminBusy) return;
+    setAdminBusy(true);
+    try {
+      const result = await platformApi.addAdmin(token, {
+        login: adminLogin.trim(),
+        name: adminName.trim() || undefined,
+        password: adminPassword,
+      });
+      setAdminOpen(false);
+      setAdminPassword('');
+      setNotice({
+        kind: 'ok',
+        text: `«${result.admin.name || result.admin.login}» получил права общего администратора`,
+      });
+      await load();
+    } catch (error) {
+      setNotice({ kind: 'error', text: errorText(error) });
+    } finally {
+      setAdminBusy(false);
+    }
+  }
+
+  async function removeAdmin(record: PlatformAdmin): Promise<void> {
+    if (!token || busy) return;
+    setBusy(`admin-delete:${record.login}`);
+    try {
+      await platformApi.removeAdmin(token, record.login);
+      setDeletingAdmin(null);
+      setNotice({ kind: 'ok', text: `Доступ администратора «${record.name || record.login}» отозван` });
+      await load();
+    } catch (error) {
+      setNotice({ kind: 'error', text: errorText(error) });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   if (booting) {
     return (
       <div className="grid h-screen place-items-center bg-bg">
@@ -610,7 +720,7 @@ export function PlatformApp() {
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold text-slate-100">LA2Speak Platform</p>
               <p className="truncate text-[11px] text-muted">
-                {admin} · v{meta?.version ?? '—'}
+                {me ? (me.name && me.name !== me.login ? `${me.name} · ${me.login}` : me.login) : '—'} · v{meta?.version ?? '—'}
               </p>
             </div>
           </div>
@@ -884,6 +994,191 @@ export function PlatformApp() {
             })}
           </div>
         )}
+
+        <div className="mt-8 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-100">Самостоятельные серверы</h2>
+            <p className="text-xs text-muted">
+              Серверы, созданные пользователями из приложения. У каждого свой поддомен и
+              сертификат, а вход общий с родительским сервером.
+            </p>
+          </div>
+          <p className="text-[11px] text-muted">Всего: {standalones.length}</p>
+        </div>
+
+        {standalones.length === 0 ? (
+          <div className="mt-4 rounded-2xl border border-dashed border-line bg-panel/40 px-4 py-6 text-center text-xs text-muted">
+            Пока никто не создал самостоятельный сервер из приложения.
+          </div>
+        ) : (
+          <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {standalones.map((record) => {
+              const url = publicUrl(record.domain);
+              const deleteBusy = busy === `standalone-delete:${record.id}`;
+              return (
+                <article key={record.id} className="card flex flex-col p-4">
+                  <div className="flex items-start gap-3">
+                    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-line bg-panel3 text-accent">
+                      <Globe2 className="h-5 w-5" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="truncate text-sm font-semibold text-slate-100">
+                        {record.name}
+                      </h3>
+                      <p className="mt-0.5 truncate text-[11px] text-muted">
+                        владелец {record.ownerName || record.ownerId} · создан{' '}
+                        {formatDate(record.createdAt)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 space-y-2 text-xs">
+                    <a
+                      href={url}
+                      target="_blank"
+                      rel="noreferrer"
+                      title={url}
+                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-line bg-panel px-1.5 py-0.5 font-mono text-[11px] text-slate-300 transition hover:border-accent/40 hover:text-accent"
+                    >
+                      <span className="truncate">{record.domain}</span>
+                      <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                    </a>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+                      <span>участников: {record.memberCount}</span>
+                      <span>
+                        на сервере «{record.tenantName || '—'}»
+                        {record.tenantRunning ? '' : ' (остановлен)'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 flex items-center gap-1.5 border-t border-line pt-3">
+                    <button
+                      type="button"
+                      className="btn-ghost px-2.5 py-1.5 text-[11px]"
+                      title="Скопировать ссылку"
+                      onClick={async () => {
+                        if (await copyText(url)) {
+                          setNotice({ kind: 'ok', text: 'Ссылка скопирована' });
+                        } else {
+                          setNotice({ kind: 'error', text: 'Не удалось скопировать ссылку' });
+                        }
+                      }}
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      Ссылка
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn ml-auto h-8 w-8"
+                      title="Переименовать"
+                      aria-label="Переименовать"
+                      onClick={() => {
+                        setRenaming(record);
+                        setRenameName(record.name);
+                      }}
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn h-8 w-8 hover:bg-danger/10 hover:text-danger"
+                      title="Удалить самостоятельный сервер"
+                      aria-label="Удалить самостоятельный сервер"
+                      disabled={deleteBusy}
+                      onClick={() => setDeletingStandalone(record)}
+                    >
+                      {deleteBusy ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="mt-8 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-100">Общие администраторы</h2>
+            <p className="text-xs text-muted">
+              Аккаунты с полным доступом ко всем серверам и этой панели. Выдайте права человеку —
+              он войдёт со своим логином и паролем.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <p className="text-[11px] text-muted">Всего: {admins.length}</p>
+            <button
+              type="button"
+              className="btn-ghost px-2.5 py-1.5 text-xs"
+              onClick={openCreateAdmin}
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              Добавить администратора
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 grid gap-2 md:grid-cols-2">
+          {admins.map((item) => {
+            const deleteBusy = busy === `admin-delete:${item.login}`;
+            return (
+              <article key={item.login} className="card flex items-center gap-3 px-4 py-3">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-panel3 text-accent">
+                  <ShieldCheck className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h3 className="truncate text-sm font-semibold text-slate-100">
+                      {item.name || item.login}
+                    </h3>
+                    <span className="font-mono text-[11px] text-muted">{item.login}</span>
+                    {item.owner && (
+                      <span className="rounded-full border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-accent">
+                        главный
+                      </span>
+                    )}
+                    {item.self && (
+                      <span className="rounded-full border border-ok/25 bg-ok/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-ok">
+                        вы
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-muted">
+                    с {formatDate(item.createdAt)}
+                    {item.createdBy && item.createdBy !== 'system'
+                      ? ` · добавил ${item.createdBy}`
+                      : ''}
+                  </p>
+                </div>
+                {!item.self && !item.owner && (
+                  <button
+                    type="button"
+                    className="icon-btn h-8 w-8 shrink-0 hover:bg-danger/10 hover:text-danger"
+                    title="Отозвать доступ администратора"
+                    aria-label={`Отозвать доступ ${item.login}`}
+                    disabled={deleteBusy}
+                    onClick={() => setDeletingAdmin(item)}
+                  >
+                    {deleteBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-4 w-4" />
+                    )}
+                  </button>
+                )}
+              </article>
+            );
+          })}
+        </div>
+        <p className="mt-2 text-[11px] leading-relaxed text-muted">
+          Общий администратор входит в панель по адресу <span className="font-mono text-slate-300">/platform</span>{' '}
+          и управляет всеми серверами: созданием, доменами, лимитами, остановкой и самостоятельными
+          серверами. Главного администратора удалить нельзя.
+        </p>
 
         {meta && (
           <div className="mt-6 rounded-xl border border-line bg-panel/50 px-4 py-3 text-[11px] leading-relaxed text-muted">
@@ -1430,6 +1725,215 @@ export function PlatformApp() {
             />
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(renaming)}
+        onClose={() => !renameBusy && setRenaming(null)}
+        title="Переименовать самостоятельный сервер"
+        subtitle={renaming ? `${renaming.name} · ${renaming.domain}` : undefined}
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => setRenaming(null)}
+              disabled={renameBusy}
+            >
+              Отмена
+            </button>
+            <button
+              type="submit"
+              form="platform-standalone-rename-form"
+              className="btn-primary"
+              disabled={renameBusy || renameName.trim().length < 2}
+            >
+              {renameBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+              Сохранить
+            </button>
+          </div>
+        }
+      >
+        <form
+          id="platform-standalone-rename-form"
+          onSubmit={submitRenameStandalone}
+          className="space-y-3"
+        >
+          <div>
+            <label className="label" htmlFor="standalone-rename">
+              Новое название
+            </label>
+            <input
+              id="standalone-rename"
+              className="input"
+              value={renameName}
+              onChange={(event) => setRenameName(event.target.value)}
+              maxLength={48}
+              autoFocus
+            />
+          </div>
+          <p className="text-[11px] leading-relaxed text-muted">
+            Название хранится на родительском сервере — его процесс должен быть запущен. Домен и
+            ссылка при переименовании не меняются.
+          </p>
+        </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(deletingStandalone)}
+        onClose={() => !busy && setDeletingStandalone(null)}
+        title="Удалить самостоятельный сервер?"
+        subtitle={deletingStandalone ? `«${deletingStandalone.name}» · ${deletingStandalone.domain}` : undefined}
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => setDeletingStandalone(null)}
+              disabled={Boolean(busy)}
+            >
+              Отмена
+            </button>
+            <button
+              type="button"
+              className="btn-danger"
+              disabled={Boolean(busy)}
+              onClick={() => deletingStandalone && void deleteStandalone(deletingStandalone)}
+            >
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+              Удалить сервер
+            </button>
+          </div>
+        }
+      >
+        <p className="text-sm leading-relaxed text-slate-300">
+          Сервер и его каналы, сообщения и роли будут удалены, поддомен освободится. Участники
+          останутся в своих аккаунтах и на других серверах. Действие необратимо.
+        </p>
+      </Modal>
+
+      <Modal
+        open={adminOpen}
+        onClose={() => !adminBusy && setAdminOpen(false)}
+        title="Новый общий администратор"
+        subtitle="Человек сможет входить в панель платформы и управлять всеми серверами"
+        width="max-w-md"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => setAdminOpen(false)}
+              disabled={adminBusy}
+            >
+              Отмена
+            </button>
+            <button
+              type="submit"
+              form="platform-admin-create-form"
+              className="btn-primary"
+              disabled={
+                adminBusy || adminLogin.trim().length < 3 || adminPassword.length < 8
+              }
+            >
+              {adminBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4" />}
+              Выдать доступ
+            </button>
+          </div>
+        }
+      >
+        <form id="platform-admin-create-form" className="space-y-3" onSubmit={submitCreateAdmin}>
+          <div>
+            <label className="label" htmlFor="admin-name">
+              Имя
+            </label>
+            <input
+              id="admin-name"
+              className="input"
+              value={adminName}
+              onChange={(event) => setAdminName(event.target.value)}
+              maxLength={32}
+              placeholder="Например, Иван"
+              autoFocus
+            />
+          </div>
+          <div>
+            <label className="label" htmlFor="admin-login">
+              Логин
+            </label>
+            <input
+              id="admin-login"
+              className="input"
+              value={adminLogin}
+              onChange={(event) => setAdminLogin(event.target.value)}
+              maxLength={32}
+              placeholder="ivan"
+              autoComplete="off"
+              required
+            />
+            <p className="mt-1 text-[11px] leading-relaxed text-muted">
+              Латиница, цифры, точка, дефис и подчёркивание; минимум 3 символа. По этому логину
+              человек будет входить в панель.
+            </p>
+          </div>
+          <div>
+            <label className="label" htmlFor="admin-password">
+              Пароль
+            </label>
+            <input
+              id="admin-password"
+              className="input"
+              value={adminPassword}
+              onChange={(event) => setAdminPassword(event.target.value)}
+              minLength={8}
+              maxLength={100}
+              placeholder="Минимум 8 символов"
+              autoComplete="new-password"
+              required
+            />
+          </div>
+          <p className="rounded-lg border border-line bg-panel px-3 py-2 text-[11px] leading-relaxed text-muted">
+            Передайте логин и пароль человеку. Он получит полный доступ ко всем серверам и сможет
+            так же выдавать его другим. Отозвать доступ можно в этом разделе.
+          </p>
+        </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(deletingAdmin)}
+        onClose={() => !busy && setDeletingAdmin(null)}
+        title="Отозвать доступ администратора?"
+        subtitle={
+          deletingAdmin
+            ? `${deletingAdmin.name || deletingAdmin.login} · ${deletingAdmin.login}`
+            : undefined
+        }
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => setDeletingAdmin(null)}
+              disabled={Boolean(busy)}
+            >
+              Отмена
+            </button>
+            <button
+              type="button"
+              className="btn-danger"
+              disabled={Boolean(busy)}
+              onClick={() => deletingAdmin && void removeAdmin(deletingAdmin)}
+            >
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+              Отозвать доступ
+            </button>
+          </div>
+        }
+      >
+        <p className="text-sm leading-relaxed text-slate-300">
+          Аккаунт потеряет доступ к панели платформы и управлению всеми серверами. Его голосовые
+          аккаунты и участие в серверах останутся без изменений.
+        </p>
       </Modal>
 
       {notice && (

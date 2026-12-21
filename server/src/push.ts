@@ -6,7 +6,7 @@ import {
   sendNotification,
   setVapidDetails,
 } from 'web-push';
-import type { DmParticipant } from '@tsds/shared';
+import type { NotifyEvent } from '@tsds/shared';
 import type { Store, StoredPushSubscription } from './store.js';
 
 const KEYS_FILE = 'push-keys.json';
@@ -114,24 +114,22 @@ export class PushService {
     this.store.removePushSubscription(userId, endpoint);
   }
 
-  // Уведомление о личном сообщении уходит на все устройства аккаунта.
-  // Открытое и активное приложение отфильтровывает сам service worker.
-  async notifyDirectMessage(
-    toUserId: string,
-    from: DmParticipant,
-    text: string,
-    ts: number,
-  ): Promise<void> {
+  // Уведомление уходит на все устройства аккаунта. Открытое и активное
+  // приложение отфильтровывает сам service worker.
+  async notify(toUserId: string, event: NotifyEvent): Promise<void> {
     if (!this.enabled) return;
     const subscriptions = this.store.pushSubscriptions(toUserId);
     if (subscriptions.length === 0) return;
 
     const payload = JSON.stringify({
-      type: 'dm',
-      userId: from.id,
-      title: from.displayName,
-      body: truncate(text),
-      ts,
+      type: event.type,
+      userId: event.userId,
+      channelId: event.channelId,
+      channelName: event.channelName,
+      serverId: event.serverId,
+      title: event.title,
+      body: truncate(event.body),
+      ts: event.ts,
     });
 
     await Promise.all(
