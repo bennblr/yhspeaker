@@ -179,6 +179,7 @@ class WebAppActivity : AppCompatActivity() {
             "request-notifications" -> requestNotificationPermission()
             "request-battery-optimization" -> PowerHelper.requestIgnoreBatteryOptimizations(this)
             "request-push-token" -> requestPushToken()
+            "notify" -> showNotification(command)
             "open-url" -> openExternal(command.optString("url"))
         }
     }
@@ -200,6 +201,26 @@ class WebAppActivity : AppCompatActivity() {
             AppPrefs.setFcmToken(this, token)
             if (pageReady) NativeEvents.emit("push-token", JSONObject().put("token", token))
         }
+    }
+
+    private fun showNotification(command: JSONObject) {
+        val type = command.optString("kind")
+        if (type != "dm" && type != "mention" && type != "channel") return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestNotificationPermission()
+        }
+        NotificationHelper.showMessageNotification(
+            context = this,
+            type = type,
+            userId = command.optString("userId"),
+            channelId = command.optString("channelId"),
+            serverId = command.optString("serverId"),
+            title = command.optString("title").ifBlank { "Новое сообщение" },
+            body = command.optString("body"),
+        )
     }
 
     private fun requestNotificationPermission() {

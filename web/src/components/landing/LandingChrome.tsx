@@ -1,9 +1,11 @@
-import { ArrowLeft, Download, Mic, Send } from 'lucide-react';
+import { Apple, ArrowLeft, Download, Mic, Send, Smartphone } from 'lucide-react';
 import { cn } from '../../lib/utils';
 
 export const TELEGRAM_URL = 'https://t.me/bennblr';
 export const TELEGRAM_HANDLE = '@bennblr';
 export const DOWNLOAD_URL = '/download/windows';
+export const ANDROID_URL = '/download/android';
+export const IOS_URL = '/download/ios';
 
 export function Brand({ subtitle = 'голосовые серверы' }: { subtitle?: string }) {
   return (
@@ -36,7 +38,7 @@ export function TelegramLink({ label = 'Telegram', className }: { label?: string
   );
 }
 
-export function SiteHeader({ page }: { page: 'home' | 'guides' }) {
+export function SiteHeader({ page }: { page: 'home' | 'guides' | 'ios' }) {
   return (
     <header className="sticky top-0 z-40 border-b border-line/70 bg-bg/85 backdrop-blur">
       <div className="mx-auto flex h-16 w-full max-w-6xl items-center gap-6 px-5">
@@ -45,6 +47,9 @@ export function SiteHeader({ page }: { page: 'home' | 'guides' }) {
           <nav className="hidden items-center gap-1 text-xs text-muted md:flex">
             <a className="rounded-lg px-2.5 py-1.5 transition hover:bg-panel3 hover:text-slate-100" href="#features">
               Возможности
+            </a>
+            <a className="rounded-lg px-2.5 py-1.5 transition hover:bg-panel3 hover:text-slate-100" href="#apps">
+              Приложения
             </a>
             <a className="rounded-lg px-2.5 py-1.5 transition hover:bg-panel3 hover:text-slate-100" href="/guides">
               Гайды
@@ -84,6 +89,14 @@ export function SiteFooter() {
           <a className="text-muted transition hover:text-slate-100" href={DOWNLOAD_URL}>
             <Download className="mr-1 inline h-3 w-3" />
             Клиент для Windows
+          </a>
+          <a className="text-muted transition hover:text-slate-100" href={ANDROID_URL}>
+            <Smartphone className="mr-1 inline h-3 w-3" />
+            Приложение для Android
+          </a>
+          <a className="text-muted transition hover:text-slate-100" href={IOS_URL}>
+            <Apple className="mr-1 inline h-3 w-3" />
+            Приложение для iOS
           </a>
           <a
             className="text-muted transition hover:text-slate-100"

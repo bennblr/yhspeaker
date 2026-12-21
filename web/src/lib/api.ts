@@ -62,7 +62,7 @@ export const api = {
       token,
     ),
   pushKey: (token: string) =>
-    request<{ key: string | null; fcm?: boolean }>('/api/push/key', {}, token),
+    request<{ key: string | null; fcm?: boolean; apns?: boolean }>('/api/push/key', {}, token),
   pushSubscribe: (
     token: string,
     body: {
@@ -92,6 +92,18 @@ export const api = {
     request<{ ok: boolean }>(
       '/api/push/fcm/remove',
       { method: 'POST', body: JSON.stringify({ token: fcmToken }) },
+      token,
+    ),
+  pushApns: (token: string, apnsToken: string, device?: string) =>
+    request<{ ok: boolean }>(
+      '/api/push/apns',
+      { method: 'POST', body: JSON.stringify({ token: apnsToken, device }) },
+      token,
+    ),
+  pushApnsRemove: (token: string, apnsToken: string) =>
+    request<{ ok: boolean }>(
+      '/api/push/apns/remove',
+      { method: 'POST', body: JSON.stringify({ token: apnsToken }) },
       token,
     ),
   adminUsers: (token: string) => request<{ users: AdminUser[] }>('/api/admin/users', {}, token),

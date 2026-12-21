@@ -1158,6 +1158,7 @@ function serveLanding(req: Request, res: Response, next: NextFunction): void {
 
 app.get('/', serveLanding);
 app.get(['/guides', '/guides/'], serveLanding);
+app.get(['/download/ios', '/download/ios/'], serveLanding);
 
 // ---------- tenant proxy ----------
 

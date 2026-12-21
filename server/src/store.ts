@@ -93,6 +93,13 @@ export interface StoredFcmToken {
   createdAt: number;
 }
 
+// Токен APNs приложения для iOS. Сообщение собирает и отправляет APNs.
+export interface StoredApnsToken {
+  token: string;
+  device?: string;
+  createdAt: number;
+}
+
 interface StoreData {
   version: 2;
   guestInviteCode: string;
@@ -111,6 +118,7 @@ interface StoreData {
   dmReads: Record<string, Record<string, number>>;
   pushSubscriptions: Record<string, StoredPushSubscription[]>;
   fcmTokens: Record<string, StoredFcmToken[]>;
+  apnsTokens: Record<string, StoredApnsToken[]>;
 }
 
 const MESSAGES_PER_CHANNEL = 200;
@@ -194,6 +202,7 @@ export class Store {
       dmReads: {},
       pushSubscriptions: {},
       fcmTokens: {},
+      apnsTokens: {},
     };
   }
 
@@ -282,6 +291,7 @@ export class Store {
       dmReads: (raw.dmReads as Record<string, Record<string, number>>) ?? {},
       pushSubscriptions: (raw.pushSubscriptions as Record<string, StoredPushSubscription[]>) ?? {},
       fcmTokens: (raw.fcmTokens as Record<string, StoredFcmToken[]>) ?? {},
+      apnsTokens: (raw.apnsTokens as Record<string, StoredApnsToken[]>) ?? {},
     };
   }
 
@@ -296,6 +306,7 @@ export class Store {
     this.data.dmReads ??= {};
     this.data.pushSubscriptions ??= {};
     this.data.fcmTokens ??= {};
+    this.data.apnsTokens ??= {};
     this.data.memberships ??= {};
     if (typeof this.data.guestInviteRequired !== 'boolean') {
       this.data.guestInviteRequired = this.envInviteRequired;
@@ -812,6 +823,7 @@ export class Store {
     }
     delete this.data.pushSubscriptions[id];
     delete this.data.fcmTokens[id];
+    delete this.data.apnsTokens[id];
     this.saveNow();
     return true;
   }
@@ -1288,6 +1300,45 @@ export class Store {
     if (next.length === list.length) return;
     if (next.length) this.data.fcmTokens[userId] = next;
     else delete this.data.fcmTokens[userId];
+    this.saveSoon();
+  }
+
+  // ---------- APNs-токены ----------
+
+  apnsTokens(userId: string): StoredApnsToken[] {
+    return this.data.apnsTokens[userId] ?? [];
+  }
+
+  saveApnsToken(userId: string, token: string, device?: string): void {
+    // Устройство могло войти в другой аккаунт: токен принадлежит установке
+    // приложения, поэтому снимаем его с предыдущего владельца.
+    for (const [ownerId, list] of Object.entries(this.data.apnsTokens)) {
+      if (ownerId === userId) continue;
+      const next = list.filter((item) => item.token !== token);
+      if (next.length === list.length) continue;
+      if (next.length) this.data.apnsTokens[ownerId] = next;
+      else delete this.data.apnsTokens[ownerId];
+    }
+
+    const list = (this.data.apnsTokens[userId] ??= []);
+    const record: StoredApnsToken = { token, device, createdAt: Date.now() };
+    const index = list.findIndex((item) => item.token === token);
+    if (index === -1) {
+      list.push(record);
+      if (list.length > 10) list.splice(0, list.length - 10);
+    } else {
+      list[index] = record;
+    }
+    this.saveSoon();
+  }
+
+  removeApnsToken(userId: string, token: string): void {
+    const list = this.data.apnsTokens[userId];
+    if (!list) return;
+    const next = list.filter((item) => item.token !== token);
+    if (next.length === list.length) return;
+    if (next.length) this.data.apnsTokens[userId] = next;
+    else delete this.data.apnsTokens[userId];
     this.saveSoon();
   }
 }

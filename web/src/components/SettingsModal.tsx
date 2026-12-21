@@ -1256,8 +1256,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             <div className="space-y-3">
               <p className="text-[11px] leading-relaxed text-muted">
                 Голосовая связь продолжается при заблокированном экране: приложение держит
-                микрофон и звук в фоновой службе. Чтобы система не выгружала его в простое,
-                разрешите работу в фоне без ограничений.
+                микрофон и звук в фоне. Чтобы система не выгружала его в простое, разрешите
+                уведомления и работу в фоне.
               </p>
               <div className="flex flex-wrap gap-2">
                 <button

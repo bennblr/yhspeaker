@@ -48,6 +48,7 @@ import { StatsRecorder } from './stats.js';
 import { Store } from './store.js';
 import { PushService } from './push.js';
 import { FcmService } from './fcm.js';
+import { ApnsService } from './apns.js';
 import { platform } from './platform.js';
 import { VoiceManager } from './voice.js';
 import type { AppServer, AppSocket } from './types.js';
@@ -79,6 +80,7 @@ const socketAccounts = new Map<string, Account>();
 const stats = new StatsRecorder(sessions, config.dataDir);
 const push = new PushService(store, config.dataDir);
 const fcm = new FcmService(store);
+const apns = new ApnsService(store);
 
 const auth = new AuthService(store, config, (name) => {
   return (
@@ -380,6 +382,11 @@ const pushUnsubscribeSchema = z.object({
 });
 
 const fcmTokenSchema = z.object({
+  token: z.string().trim().min(20).max(4096),
+  device: z.string().trim().max(40).optional(),
+});
+
+const apnsTokenSchema = z.object({
   token: z.string().trim().min(20).max(4096),
   device: z.string().trim().max(40).optional(),
 });
@@ -1166,7 +1173,7 @@ app.get(
   '/api/push/key',
   wrap((req, res) => {
     accountFromRequest(req);
-    res.json({ key: push.available ? push.publicKey : null, fcm: fcm.available });
+    res.json({ key: push.available ? push.publicKey : null, fcm: fcm.available, apns: apns.available });
   }),
 );
 
@@ -1218,6 +1225,29 @@ app.post(
     const account = accountFromRequest(req);
     const body = parseBody(fcmTokenSchema, req.body);
     fcm.unregister(account.id, body.token);
+    res.json({ ok: true });
+  }),
+);
+
+// Токен APNs присылает iOS-приложение. Сервер отправляет уведомления
+// напрямую в Apple Push Notification service по HTTP/2.
+app.post(
+  '/api/push/apns',
+  wrap((req, res) => {
+    const account = accountFromRequest(req);
+    if (!apns.available) throw new HttpError(503, 'Уведомления недоступны на сервере');
+    const body = parseBody(apnsTokenSchema, req.body);
+    apns.register(account.id, body.token, body.device);
+    res.json({ ok: true });
+  }),
+);
+
+app.post(
+  '/api/push/apns/remove',
+  wrap((req, res) => {
+    const account = accountFromRequest(req);
+    const body = parseBody(apnsTokenSchema, req.body);
+    apns.unregister(account.id, body.token);
     res.json({ ok: true });
   }),
 );
@@ -2046,6 +2076,7 @@ io.on('connection', async (socket: AppSocket) => {
         emitNotify(memberId, event);
         void push.notify(memberId, event);
         void fcm.notify(memberId, event);
+        void apns.notify(memberId, event);
       }
 
       ack?.({ ok: true });
@@ -2085,7 +2116,8 @@ io.on('connection', async (socket: AppSocket) => {
       }
       // Даже при закрытом приложении на телефоне уведомление придёт через
       // сервис-воркер: сокет для этого не нужен. Android-приложение получает
-      // то же сообщение через Firebase, включая заблокированный экран.
+      // то же сообщение через Firebase, iOS — через APNs, включая
+      // заблокированный экран.
       if (store.notificationsOf(to.id).direct) {
         const event: NotifyEvent = {
           type: 'dm',
@@ -2097,6 +2129,7 @@ io.on('connection', async (socket: AppSocket) => {
         emitNotify(to.id, event);
         void push.notify(to.id, event);
         void fcm.notify(to.id, event);
+        void apns.notify(to.id, event);
       }
       ack?.({ ok: true });
     } catch (error) {

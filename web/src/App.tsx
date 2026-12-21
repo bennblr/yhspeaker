@@ -461,6 +461,21 @@ export function App() {
         desktop.notify({ ...route, title: event.title, body: event.body });
         return;
       }
+      // В Android-приложении системное уведомление строит нативный слой.
+      // При свёрнутом окне его покажет FCM, чтобы не задваивать.
+      if (mobile?.platform === 'android') {
+        if (document.visibilityState === 'visible') {
+          mobile.notify({
+            kind: event.type,
+            title: event.title,
+            body: event.body,
+            userId: event.userId,
+            channelId: event.channelId,
+            serverId: event.serverId,
+          });
+        }
+        return;
+      }
       if (!mobile && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
         try {
           const notification = new Notification(event.title, {
@@ -627,7 +642,7 @@ export function App() {
       }
       if (event.type === 'push-token') {
         const current = tokenRef.current;
-        if (current) void syncFcmToken(current, event.token);
+        if (current) void syncFcmToken(current, event.token, event.platform);
         return;
       }
       if (event.type === 'resume' || (event.type === 'network' && event.online)) {

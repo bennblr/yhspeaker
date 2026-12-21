@@ -1,6 +1,9 @@
 import {
+  Apple,
+  ArrowRight,
   AudioLines,
   BookOpen,
+  Download,
   Gauge,
   Hash,
   Headphones,
@@ -12,13 +15,20 @@ import {
   Send,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   UserPlus,
   Users,
   Volume2,
   Zap,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import { SiteFooter, SiteHeader, TELEGRAM_URL } from './LandingChrome';
+import {
+  ANDROID_URL,
+  IOS_URL,
+  SiteFooter,
+  SiteHeader,
+  TELEGRAM_URL,
+} from './LandingChrome';
 
 const FEATURES = [
   {
@@ -255,8 +265,8 @@ export function LandingPage() {
                   участников на сервер
                 </div>
                 <div>
-                  <div className="text-base font-semibold text-slate-100">Windows · веб · PWA</div>
-                  установка на телефон
+                  <div className="text-base font-semibold text-slate-100">Windows · Android · веб</div>
+                  iOS — с экрана «Домой»
                 </div>
                 <div>
                   <div className="text-base font-semibold text-slate-100">Global</div>
@@ -288,6 +298,61 @@ export function LandingPage() {
                   </div>
                 );
               })}
+            </div>
+          </div>
+        </section>
+
+        <section id="apps" className="scroll-mt-20 border-t border-line/70">
+          <div className="mx-auto w-full max-w-6xl px-5 py-16">
+            <SectionTitle
+              eyebrow="Приложения"
+              title="LA2Speak на телефоне"
+              text="Тот же аккаунт, каналы и уведомления, что и на компьютере."
+            />
+            <div className="mt-8 grid gap-3 md:grid-cols-2">
+              <a
+                href={ANDROID_URL}
+                className="card group flex items-start gap-4 p-5 transition hover:border-accent/40"
+              >
+                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-accent/10 text-accent">
+                  <Smartphone className="h-5 w-5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                    Приложение для Android
+                    <Download className="h-3.5 w-3.5 text-muted" />
+                  </span>
+                  <span className="mt-1.5 block text-xs leading-relaxed text-muted">
+                    APK-файл для установки напрямую: фоновый голос, системные уведомления и быстрый
+                    вход.
+                  </span>
+                  <span className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-accent">
+                    Скачать APK
+                    <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" />
+                  </span>
+                </span>
+              </a>
+              <a
+                href={IOS_URL}
+                className="card group flex items-start gap-4 p-5 transition hover:border-accent/40"
+              >
+                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-accent/10 text-accent">
+                  <Apple className="h-5 w-5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                    Приложение для iOS
+                  </span>
+                  <span className="mt-1.5 block text-xs leading-relaxed text-muted">
+                    Нативное приложение для iPhone готовится. Пока LA2Speak добавляется на экран
+                    «Домой» из Safari и работает как приложение.
+                  </span>
+                  <span className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-accent">
+                    Как установить на iPhone
+                    <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" />
+                  </span>
+                </span>
+              </a>
             </div>
           </div>
         </section>
