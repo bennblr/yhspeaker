@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, MessageSquare, Send, Shield, ShieldCheck } from 'lucide-react';
-import type { DirectMessage, DmParticipant } from '@tsds/shared';
+import { activeStatus, type DirectMessage, type DmParticipant } from '@tsds/shared';
 import { Avatar } from './Avatar';
 import { ChatText } from './ChatText';
 import { LabelBadge } from './LabelBadge';
+import { StatusEmoji, StatusText } from './StatusBadge';
 import { useApp } from '../lib/store';
 import {
   closeDirectChat,
@@ -23,6 +24,8 @@ const EMPTY_MESSAGES: DirectMessage[] = [];
 export function DirectChat({ peer }: { peer: DmParticipant }) {
   const messages = useApp((state) => state.dmMessages[peer.id] ?? EMPTY_MESSAGES);
   const me = useApp((state) => state.me);
+  const livePeer = useApp((state) => state.users.find((user) => user.id === peer.id));
+  const status = livePeer ? livePeer.status : peer.status;
   const [text, setText] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -75,13 +78,18 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <h1 className="truncate text-sm font-semibold text-slate-100">{peer.displayName}</h1>
+            <StatusEmoji status={status} className="text-[13px]" />
             <LabelBadge label={peer.label} />
             {peer.role === 'admin' && <Shield className="h-3 w-3 shrink-0 text-accent" />}
             {peer.role === 'moderator' && (
               <ShieldCheck className="h-3 w-3 shrink-0 text-ok" />
             )}
           </div>
-          <p className="truncate text-[11px] text-muted">Личные сообщения</p>
+          {activeStatus(status) ? (
+            <StatusText status={status} className="block text-[11px] text-slate-300" />
+          ) : (
+            <p className="truncate text-[11px] text-muted">Личные сообщения</p>
+          )}
         </div>
         <button
           type="button"
@@ -181,6 +189,7 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
                           >
                             {message.from.displayName}
                           </span>
+                          <StatusEmoji status={status} className="text-[12px]" />
                           <LabelBadge label={message.from.label} />
                         </div>
                       )}

@@ -9,6 +9,7 @@ import {
   type OnlineUser,
   type ProducerSource,
   type TransportParams,
+  type WhisperReceiveMode,
 } from '@tsds/shared';
 import type { AppConfig } from './config.js';
 import type { SessionService } from './session.js';
@@ -23,6 +24,14 @@ interface ProducerMeta {
   source: ProducerSource;
   kind: MediaKind;
 }
+
+interface WhisperPolicy {
+  mode: WhisperReceiveMode;
+  allowedIds: Set<string>;
+}
+
+const MAX_WHISPER_TARGETS = 32;
+const MAX_WHISPER_ALLOWED = 200;
 
 interface Peer {
   sessionId: string;
@@ -53,6 +62,7 @@ export class VoiceManager {
   private readonly peers = new Map<string, Peer>();
   private readonly producers = new Map<string, mediasoup.types.Producer>();
   private readonly producerMeta = new Map<string, ProducerMeta>();
+  private readonly whisperPolicies = new Map<string, WhisperPolicy>();
 
   constructor(
     private readonly io: AppServer,
@@ -116,11 +126,15 @@ export class VoiceManager {
         socket.emit(
           'voice:activeSpeakers',
           list
-            .filter(
-              (item) =>
+            .filter((item) => {
+              const inContext =
                 item.meta.serverId === listener.serverId ||
-                (voiceServer !== null && item.meta.serverId === voiceServer),
-            )
+                (voiceServer !== null && item.meta.serverId === voiceServer);
+              if (!inContext) return false;
+              const speaker = this.sessions.get(item.meta.sessionId);
+              if (!speaker?.whispering) return true;
+              return speaker.id === listener.id || this.isWhisperAudience(listener, speaker);
+            })
             .map((item) => ({
               userId: item.meta.accountId,
               sessionId: item.meta.sessionId,
@@ -169,10 +183,10 @@ export class VoiceManager {
       enableUdp: true,
       enableTcp: true,
       preferUdp: true,
-      initialAvailableOutgoingBitrate: 1_500_000,
+      initialAvailableOutgoingBitrate: 3_000_000,
     });
 
-    await transport.setMaxIncomingBitrate(3_000_000).catch(() => undefined);
+    await transport.setMaxIncomingBitrate(6_000_000).catch(() => undefined);
     return transport;
   }
 
@@ -264,6 +278,8 @@ export class VoiceManager {
       broadcastGroupIds: [],
       broadcastPriority: false,
       broadcastSilent: false,
+      whispering: false,
+      whisperTargetIds: [],
       screenSharing: false,
     });
     this.sessions.emitVoiceContext(sessionId);
@@ -493,10 +509,94 @@ export class VoiceManager {
     return { ok: true };
   }
 
+  // Шёпот — отдельный эфир только для выбранных аккаунтов. Если собеседник
+  // запретил шёпот или не выбрал отправителя в списке, сервер не создаёт ему
+  // потребителя: звук не попадёт к нему даже при совпадении канала.
+  async setWhisper(
+    sessionId: string,
+    payload: { active: boolean; targets: string[] },
+  ): Promise<AckResult> {
+    const online = this.sessions.get(sessionId);
+    if (!online) return { ok: false, error: 'Сессия не найдена' };
+    const rawTargets = Array.isArray(payload?.targets) ? payload.targets : [];
+    const seen = new Set<string>();
+    const targets: string[] = [];
+    for (const value of rawTargets) {
+      if (typeof value !== 'string' || !value || value === online.id || seen.has(value)) continue;
+      if (!this.store.userById(value)) continue;
+      seen.add(value);
+      targets.push(value);
+      if (targets.length >= MAX_WHISPER_TARGETS) break;
+    }
+    const active = Boolean(payload?.active);
+    if (active) {
+      if (!online.channelId) {
+        return { ok: false, error: 'Сначала войдите в голосовой канал' };
+      }
+      if (online.serverMuted) {
+        return { ok: false, error: 'Микрофон отключён администратором' };
+      }
+      if (targets.length === 0) {
+        return { ok: false, error: 'Выберите, кому шептать, в настройках' };
+      }
+      const hasMic = [...this.producerMeta.values()].some(
+        (meta) => meta.sessionId === sessionId && meta.source === 'mic',
+      );
+      if (!hasMic) {
+        return { ok: false, error: 'Микрофон не активен — включите его и попробуйте снова' };
+      }
+    }
+    this.sessions.update(sessionId, {
+      whispering: active,
+      whisperTargetIds: targets,
+    });
+    await this.updateMicPaused(sessionId);
+    this.reconcileAll();
+    return { ok: true };
+  }
+
+  setWhisperPolicy(
+    sessionId: string,
+    payload: { mode: WhisperReceiveMode; allowedIds: string[] },
+  ): AckResult {
+    if (!this.sessions.has(sessionId)) return { ok: false, error: 'Сессия не найдена' };
+    const mode: WhisperReceiveMode =
+      payload?.mode === 'none' ? 'none' : payload?.mode === 'selected' ? 'selected' : 'all';
+    const allowed = new Set<string>();
+    if (Array.isArray(payload?.allowedIds)) {
+      for (const value of payload.allowedIds) {
+        if (typeof value !== 'string' || !value) continue;
+        allowed.add(value);
+        if (allowed.size >= MAX_WHISPER_ALLOWED) break;
+      }
+    }
+    this.whisperPolicies.set(sessionId, { mode, allowedIds: allowed });
+    this.reconcileAll();
+    return { ok: true };
+  }
+
+  private isWhisperAudience(recipient: OnlineUser, speaker: OnlineUser): boolean {
+    if (!speaker.whispering) return false;
+    if (speaker.id === recipient.id) return false;
+    if (!recipient.channelId || !speaker.channelId) return false;
+    if (!speaker.whisperTargetIds.includes(recipient.id)) return false;
+    const speakerServer = this.sessions.voiceServerOf(speaker);
+    const recipientServer = this.sessions.voiceServerOf(recipient);
+    if (!speakerServer || !recipientServer || speakerServer !== recipientServer) return false;
+    const recipientView = this.sessions.memberRoleView(recipientServer, recipient.id);
+    const guestRecipient = recipient.isGuest || (recipientView?.role ?? recipient.role) === 'guest';
+    if (guestRecipient && speaker.channelId !== recipient.channelId) return false;
+    const policy = this.whisperPolicies.get(recipient.sessionId);
+    if (policy?.mode === 'none') return false;
+    if (policy?.mode === 'selected' && !policy.allowedIds.has(speaker.id)) return false;
+    return true;
+  }
+
   private async updateMicPaused(sessionId: string): Promise<void> {
     const online = this.sessions.get(sessionId);
     if (!online) return;
-    const paused = online.serverMuted || (online.broadcasting && online.broadcastSilent);
+    const paused =
+      online.serverMuted || (online.broadcasting && online.broadcastSilent && !online.whispering);
     for (const [producerId, meta] of this.producerMeta) {
       if (meta.sessionId !== sessionId || meta.source !== 'mic') continue;
       const producer = this.producers.get(producerId);
@@ -600,6 +700,8 @@ export class VoiceManager {
           broadcastGroupIds: [],
           broadcastPriority: false,
           broadcastSilent: false,
+          whispering: false,
+          whisperTargetIds: [],
           screenSharing: false,
         },
         false,
@@ -646,6 +748,7 @@ export class VoiceManager {
   }
 
   disconnectSession(sessionId: string): Promise<void> {
+    this.whisperPolicies.delete(sessionId);
     return this.leave(sessionId);
   }
 
@@ -684,6 +787,7 @@ export class VoiceManager {
 
   private isBroadcastAudience(recipient: OnlineUser, speaker: OnlineUser): boolean {
     if (!speaker.broadcasting) return false;
+    if (speaker.whispering) return false;
     // Тихий эфир: вещание запущено, но звук не передаётся.
     if (speaker.broadcastSilent) return false;
     // Вещание не выходит за пределы голосового сервера (просмотр другого
@@ -715,6 +819,7 @@ export class VoiceManager {
     for (const user of this.sessions.list()) {
       if (this.sessions.voiceServerOf(user) !== listenerServer) continue;
       if (!user.broadcasting || !user.broadcastPriority) continue;
+      if (user.whispering) continue;
       if (user.id === peer.accountId) continue;
       if (!this.isBroadcastAudience(listener, user)) continue;
       result.add(user.sessionId);
@@ -732,6 +837,17 @@ export class VoiceManager {
     for (const [producerId, meta] of this.producerMeta) {
       // свои же устройства не слышим, чтобы не было эха
       if (meta.sessionId === peer.sessionId || meta.accountId === peer.accountId) continue;
+      const speaker = this.sessions.get(meta.sessionId);
+      // шёпот заглушает обычный канал и вещание: слышат только получатели
+      if (meta.source === 'mic' && speaker?.whispering) {
+        if (
+          prioritySpeakers.size === 0 &&
+          this.isWhisperAudience(online, speaker)
+        ) {
+          desired.add(producerId);
+        }
+        continue;
+      }
       // приоритетное вещание заглушает всех остальных, пока звучит
       if (
         prioritySpeakers.size > 0 &&
@@ -744,7 +860,6 @@ export class VoiceManager {
         desired.add(producerId);
         continue;
       }
-      const speaker = this.sessions.get(meta.sessionId);
       // вещание администратора слышно во всех каналах или только выбранным группам
       if (
         meta.source === 'mic' &&

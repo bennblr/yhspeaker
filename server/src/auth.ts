@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import type { BaseRole } from '@tsds/shared';
+import { activeStatus, type BaseRole, type UserStatus } from '@tsds/shared';
 import type { AppConfig } from './config.js';
 import type { Store, StoredUser } from './store.js';
 
@@ -10,6 +10,7 @@ export interface Account {
   username: string;
   displayName: string;
   label?: string;
+  status?: UserStatus;
   role: BaseRole;
   roleIds: string[];
   isGuest: boolean;
@@ -78,6 +79,7 @@ export class AuthService {
       username: user.username,
       displayName: user.displayName,
       label: membership?.label,
+      status: activeStatus(user.status),
       role: user.platformAdmin ? 'admin' : (membership?.role ?? 'guest'),
       roleIds: user.platformAdmin ? [] : (membership ? [...membership.roleIds] : []),
       isGuest: false,

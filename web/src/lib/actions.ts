@@ -4,6 +4,7 @@ import { getSocket, disconnectSocket } from './socket';
 import { voice } from './voice';
 import { desktop } from './desktop';
 import { openScreenSharePicker } from './screenPicker';
+import type { ScreenQualityId } from './screenShare';
 import { forgetPushOnLogout } from './push';
 import { forgetFcmOnLogout } from './mobile';
 import type { MicSettings } from './settings';
@@ -115,6 +116,10 @@ export function moveUserToChannel(user: OnlineUser, channel: Channel): void {
 
 export function toggleMute(): void {
   voice.setMuted(!useApp.getState().voice.muted);
+}
+
+export function toggleWhisper(): void {
+  voice.toggleWhisper();
 }
 
 export function toggleDeafen(): void {
@@ -279,13 +284,24 @@ export function toggleScreenShare(): void {
     void voice.stopScreenShare();
     return;
   }
-  // В приложении для Windows выбираем экран или окно сами: системный диалог
-  // Electron на Windows не показывает. В браузере остаётся штатный выбор.
-  if (desktop?.getScreenSources && desktop.selectScreenSource) {
+  // В браузере и в приложении с собственным выбором источника сначала
+  // показываем настройки: качество и звук (выкл / система / выбранное окно).
+  const hasNativePicker = Boolean(desktop?.getScreenSources && desktop.selectScreenSource);
+  if (!desktop?.isDesktop || hasNativePicker) {
     openScreenSharePicker();
     return;
   }
   void voice.startScreenShare();
+}
+
+export function setScreenQuality(quality: ScreenQualityId): void {
+  voice.setScreenQuality(quality);
+}
+
+export function toggleScreenAudio(): void {
+  const state = useApp.getState().voice;
+  if (!state.localScreen || !state.screenAudioAvailable) return;
+  voice.setScreenAudioEnabled(!state.screenAudioEnabled);
 }
 
 export function refreshDmConversations(): void {

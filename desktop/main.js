@@ -12,9 +12,11 @@ const {
   shell,
   desktopCapturer,
   screen,
+  webContents,
 } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const { URL } = require('node:url');
 const { DEFAULT_SERVER_DOMAIN, normalizeServerUrl } = require('./server-url');
 
@@ -36,6 +38,9 @@ const broadcastHeld = new Set();
 const heldModifierKeycodes = new Set();
 const modifierKeycodes = new Map();
 let pttHeld = false;
+let whisperAccelerator = null;
+let whisperMode = 'ptt';
+let whisperHeld = false;
 let quitting = false;
 let tray = null;
 // Режим клавиши микрофона: voice — не используется, ptt — удержание, toggle — вкл/выкл.
@@ -59,6 +64,11 @@ let overlaySaveTimer = null;
 let overlayEditTimer = null;
 // Источник, выбранный в окне «Показать экран»; следующий getDisplayMedia заберёт его.
 let pendingDisplaySourceId = null;
+let pendingDisplayAudioMode = 'off';
+// Захват звука конкретного окна (WASAPI process loopback) через helper-процесс.
+let windowAudioProcess = null;
+let windowAudioOwnerId = null;
+let windowAudioHelperPromise = null;
 // Всплывающие уведомления поверх всех окон: отдельное окно справа внизу.
 let toastWindow = null;
 let toastReady = false;
@@ -150,6 +160,8 @@ function loadConfig() {
     return {
       serverUrl: typeof parsed.serverUrl === 'string' ? parsed.serverUrl : '',
       pttKey: typeof parsed.pttKey === 'string' ? parsed.pttKey : 'V',
+      whisperKey: typeof parsed.whisperKey === 'string' ? parsed.whisperKey : '',
+      whisperMode: parsed.whisperMode === 'toggle' ? 'toggle' : 'ptt',
       overlayEnabled: parsed.overlayEnabled !== false,
       overlayAnchor: normalizeOverlayAnchor(parsed.overlayAnchor),
       overlayPosition: sanitizeOverlayPosition(parsed.overlayPosition),
@@ -161,6 +173,8 @@ function loadConfig() {
     return {
       serverUrl: '',
       pttKey: 'V',
+      whisperKey: '',
+      whisperMode: 'ptt',
       overlayEnabled: true,
       overlayAnchor: 'top-left',
       overlayPosition: null,
@@ -801,6 +815,25 @@ function sendBroadcast(binding, active) {
   if (active) mainWindow.webContents.send('broadcast:toggle', binding.target);
 }
 
+function sendWhisperState(active) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('whisper:state', Boolean(active));
+}
+
+function sendWhisperToggle() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('whisper:toggle');
+}
+
+function setWhisperAccelerator(accelerator, mode) {
+  const wasHeld = whisperHeld;
+  whisperHeld = false;
+  if (wasHeld && whisperMode === 'ptt') sendWhisperState(false);
+  whisperMode = mode === 'toggle' ? 'toggle' : 'ptt';
+  whisperAccelerator = parseAccelerator(accelerator);
+  return Boolean(whisperAccelerator);
+}
+
 function trayImage(name) {
   const image = nativeImage.createFromPath(path.join(__dirname, 'build', 'tray', `${name}.png`));
   return image.isEmpty() ? nativeImage.createFromPath(iconPath()) : image;
@@ -1004,6 +1037,19 @@ function startKeyboardHook() {
         return;
       }
 
+      if (eventMatches(event, whisperAccelerator)) {
+        if (whisperMode === 'toggle') {
+          if (whisperHeld) return;
+          whisperHeld = true;
+          sendWhisperToggle();
+          return;
+        }
+        if (whisperHeld) return;
+        whisperHeld = true;
+        sendWhisperState(true);
+        return;
+      }
+
       if (!eventMatches(event, currentAccelerator)) return;
       if (micMode === 'toggle') {
         if (micKeyHeld) return;
@@ -1023,6 +1069,12 @@ function startKeyboardHook() {
       }
       updateModifier(event, false);
 
+      if (whisperAccelerator && whisperAccelerator.mouse === undefined &&
+          keycodeMatches(whisperAccelerator, event.keycode)) {
+        whisperHeld = false;
+        if (whisperMode === 'ptt') sendWhisperState(false);
+      }
+
       if (!currentAccelerator || currentAccelerator.mouse !== undefined) return;
       if (!keycodeMatches(currentAccelerator, event.keycode)) return;
       micKeyHeld = false;
@@ -1036,6 +1088,19 @@ function startKeyboardHook() {
         if (broadcastHeld.has(binding.target)) return;
         broadcastHeld.add(binding.target);
         sendBroadcast(binding, true);
+        return;
+      }
+
+      if (mouseMatches(event, whisperAccelerator)) {
+        if (whisperMode === 'toggle') {
+          if (whisperHeld) return;
+          whisperHeld = true;
+          sendWhisperToggle();
+          return;
+        }
+        if (whisperHeld) return;
+        whisperHeld = true;
+        sendWhisperState(true);
         return;
       }
 
@@ -1057,6 +1122,12 @@ function startKeyboardHook() {
         if (binding.mode === 'ptt') sendBroadcast(binding, false);
       }
 
+      if (whisperAccelerator && whisperAccelerator.mouse !== undefined &&
+          event.button === whisperAccelerator.mouse) {
+        whisperHeld = false;
+        if (whisperMode === 'ptt') sendWhisperState(false);
+      }
+
       if (!currentAccelerator || currentAccelerator.mouse === undefined) return;
       if (event.button !== currentAccelerator.mouse) return;
       micKeyHeld = false;
@@ -1074,6 +1145,13 @@ ipcMain.handle('ptt:set-key', (_event, accelerator) => {
   stored.pttKey = typeof accelerator === 'string' ? accelerator : 'V';
   saveConfig(stored);
   return setAccelerator(stored.pttKey);
+});
+
+ipcMain.handle('whisper:set-key', (_event, accelerator, mode) => {
+  stored.whisperKey = typeof accelerator === 'string' ? accelerator : '';
+  stored.whisperMode = mode === 'toggle' ? 'toggle' : 'ptt';
+  saveConfig(stored);
+  return setWhisperAccelerator(stored.whisperKey, stored.whisperMode);
 });
 
 ipcMain.handle('mic:set-mode', (_event, mode) => {
@@ -1180,9 +1258,163 @@ ipcMain.handle('screen:get-sources', async () => {
   }));
 });
 
-ipcMain.handle('screen:select-source', (_event, sourceId) => {
+ipcMain.handle('screen:select-source', (_event, sourceId, options) => {
   pendingDisplaySourceId = typeof sourceId === 'string' ? sourceId.slice(0, 200) : null;
+  const audio = options && typeof options.audio === 'string' ? options.audio : 'off';
+  pendingDisplayAudioMode = ['system', 'window'].includes(audio) ? audio : 'off';
   return Boolean(pendingDisplaySourceId);
+});
+
+function windowAudioHelperPaths() {
+  const dir = app.getPath('userData');
+  return {
+    sourceCopy: path.join(dir, 'window-audio.cs'),
+    exe: path.join(dir, 'la2speak-window-audio.exe'),
+  };
+}
+
+async function ensureWindowAudioHelper() {
+  if (process.platform !== 'win32') {
+    throw new Error('Захват звука окна доступен только в Windows');
+  }
+  if (windowAudioHelperPromise) return windowAudioHelperPromise;
+  windowAudioHelperPromise = (async () => {
+    const { sourceCopy, exe } = windowAudioHelperPaths();
+    const source = fs.readFileSync(path.join(__dirname, 'native', 'window-audio.cs'), 'utf8');
+    let existing = '';
+    try {
+      existing = fs.readFileSync(sourceCopy, 'utf8');
+    } catch {
+      /* ещё не распакован */
+    }
+    const sourceChanged = existing !== source;
+    if (sourceChanged) {
+      fs.mkdirSync(path.dirname(sourceCopy), { recursive: true });
+      fs.writeFileSync(sourceCopy, source, 'utf8');
+    }
+    if (!sourceChanged && fs.existsSync(exe)) return exe;
+
+    const windir = process.env.WINDIR || 'C:\\Windows';
+    const csc = [
+      path.join(windir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+      path.join(windir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe'),
+    ].find((candidate) => fs.existsSync(candidate));
+    if (!csc) throw new Error('Не найден компилятор .NET для захвата звука окна');
+
+    const tempExe = `${exe}.${process.pid}.tmp`;
+    await new Promise((resolve, reject) => {
+      const compiler = spawn(
+        csc,
+        ['/nologo', '/optimize+', '/target:exe', `/out:${tempExe}`, sourceCopy],
+        { windowsHide: true },
+      );
+      let stderr = '';
+      compiler.stderr.on('data', (chunk) => {
+        stderr += chunk.toString();
+      });
+      compiler.once('error', reject);
+      compiler.once('exit', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(stderr.trim() || `Компилятор завершился с кодом ${code}`));
+      });
+    });
+    try {
+      fs.renameSync(tempExe, exe);
+    } catch (error) {
+      try {
+        fs.rmSync(tempExe, { force: true });
+      } catch {
+        /* ignore */
+      }
+      throw error;
+    }
+    return exe;
+  })().catch((error) => {
+    windowAudioHelperPromise = null;
+    throw error;
+  });
+  return windowAudioHelperPromise;
+}
+
+function stopWindowAudio(notify = false, reason = '') {
+  const child = windowAudioProcess;
+  const ownerId = windowAudioOwnerId;
+  windowAudioProcess = null;
+  windowAudioOwnerId = null;
+  if (child) {
+    try {
+      child.kill();
+    } catch {
+      /* уже завершён */
+    }
+  }
+  if (notify && ownerId) {
+    const contents = webContents.fromId(ownerId);
+    if (contents && !contents.isDestroyed()) {
+      contents.send('screen:window-audio-ended', { error: reason });
+    }
+  }
+}
+
+ipcMain.handle('screen:start-window-audio', async (event, sourceId) => {
+  if (process.platform !== 'win32') {
+    return { ok: false, error: 'Звук отдельного окна доступен только в Windows' };
+  }
+  const match = /^window:(\d+):/.exec(typeof sourceId === 'string' ? sourceId : '');
+  if (!match) return { ok: false, error: 'Выбранный источник не является окном' };
+  stopWindowAudio(false);
+  let exe;
+  try {
+    exe = await ensureWindowAudioHelper();
+  } catch (error) {
+    console.error('[desktop] window audio helper failed', error);
+    return { ok: false, error: error instanceof Error ? error.message : 'Не удалось запустить захват звука окна' };
+  }
+  const sender = event.sender;
+  const ownerId = sender.id;
+  let stderrText = '';
+  const child = spawn(exe, ['--hwnd', match[1]], {
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  windowAudioProcess = child;
+  windowAudioOwnerId = ownerId;
+  child.stdout.on('data', (chunk) => {
+    if (windowAudioProcess !== child || sender.isDestroyed()) return;
+    sender.send('screen:window-audio-chunk', chunk);
+  });
+  child.stderr.on('data', (chunk) => {
+    stderrText = (stderrText + chunk.toString()).slice(-600);
+  });
+  child.once('error', (error) => {
+    console.error('[desktop] window audio process error', error);
+    if (windowAudioProcess === child) {
+      windowAudioProcess = null;
+      windowAudioOwnerId = null;
+      if (!sender.isDestroyed()) {
+        sender.send('screen:window-audio-ended', { error: error.message });
+      }
+    }
+  });
+  child.once('exit', (code) => {
+    if (windowAudioProcess !== child) return;
+    windowAudioProcess = null;
+    windowAudioOwnerId = null;
+    if (!sender.isDestroyed()) {
+      sender.send('screen:window-audio-ended', {
+        error: stderrText.trim() || `Захват звука окна завершён (код ${code})`,
+      });
+    }
+  });
+  sender.once('destroyed', () => {
+    if (windowAudioOwnerId === ownerId) stopWindowAudio(false);
+  });
+  return { ok: true, sampleRate: 48000, channels: 2 };
+});
+
+ipcMain.handle('screen:stop-window-audio', (event) => {
+  if (windowAudioOwnerId === event.sender.id) stopWindowAudio(false);
+  return true;
 });
 
 ipcMain.handle('app:change-server', () => {
@@ -1378,7 +1610,9 @@ function configureSession() {
       .getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } })
       .then((sources) => {
         const pending = pendingDisplaySourceId;
+        const pendingAudio = pendingDisplayAudioMode;
         pendingDisplaySourceId = null;
+        pendingDisplayAudioMode = 'off';
         const source =
           (pending && sources.find((item) => item.id === pending)) ||
           sources.find((item) => item.id.startsWith(`screen:${screen.getPrimaryDisplay().id}:`)) ||
@@ -1388,8 +1622,12 @@ function configureSession() {
           callback({});
           return;
         }
-        // Системный звук Windows доступен только для захвата всего экрана.
-        const systemAudio = process.platform === 'win32' && source.id.startsWith('screen:');
+        // Системный звук Windows (loopback) отдаём только когда его явно выбрали;
+        // звук конкретного окна захватывает отдельный helper.
+        const systemAudio =
+          process.platform === 'win32' &&
+          request.audioRequested &&
+          pendingAudio === 'system';
         callback(systemAudio ? { video: source, audio: 'loopback' } : { video: source });
       })
       .catch((error) => {
@@ -1418,6 +1656,7 @@ if (!singleInstance) {
     buildMenu();
     startKeyboardHook();
     setAccelerator(stored.pttKey);
+    setWhisperAccelerator(stored.whisperKey, stored.whisperMode);
 
     openStart();
     createTray();
@@ -1435,6 +1674,7 @@ if (!singleInstance) {
 
   app.on('before-quit', () => {
     quitting = true;
+    stopWindowAudio(false);
     destroyOverlay();
     if (hook) {
       try {

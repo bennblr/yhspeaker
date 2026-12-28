@@ -42,6 +42,7 @@ import {
 } from '@tsds/shared';
 import { Modal } from './Modal';
 import { Avatar } from './Avatar';
+import { StatusEmoji } from './StatusBadge';
 import { DeviceBadge } from './DeviceBadge';
 import { LabelBadge } from './LabelBadge';
 import { LabelForm } from './LabelForm';
@@ -968,6 +969,7 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
                     />
                     <Avatar id={account.id} name={account.displayName} size="xs" />
                     <span className="truncate text-xs text-slate-200">{account.displayName}</span>
+                    <StatusEmoji status={account.status} className="text-[11px]" />
                     <span className="truncate text-[10px] text-muted">@{account.username}</span>
                     {account.role === 'admin' && (
                       <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-accent">
@@ -1758,6 +1760,7 @@ function AccountRow({
             >
               {account.displayName}
             </span>
+            <StatusEmoji status={account.status} className="text-[13px]" />
             <LabelBadge label={account.label} />
             <span className="truncate text-[11px] text-muted">@{account.username}</span>
             {account.role === 'admin' && (

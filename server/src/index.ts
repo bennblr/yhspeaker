@@ -16,6 +16,8 @@ import {
   MAX_LABEL_LENGTH,
   MAX_MESSAGE_LENGTH,
   MAX_ROLE_NAME,
+  MAX_STATUS_TEXT,
+  activeStatus,
   hasAnyPermission,
   hasPermission,
   isChannelVisible,
@@ -35,6 +37,7 @@ import {
   type Role,
   type RolePermissions,
   type ServerSummary,
+  type UserStatus,
 } from '@tsds/shared';
 import {
   AuthService,
@@ -359,6 +362,12 @@ const messageSchema = z.object({
     .max(MAX_MESSAGE_LENGTH, `Сообщение длиннее ${MAX_MESSAGE_LENGTH} символов`),
 });
 
+const statusSchema = z.object({
+  emoji: z.string().max(32, 'Слишком длинный смайлик').default(''),
+  text: z.string().max(MAX_STATUS_TEXT, `Статус: максимум ${MAX_STATUS_TEXT} символов`).default(''),
+  expiresAt: z.number().finite().nullable().optional(),
+});
+
 const directMessageSchema = z.object({
   toUserId: z.string().min(1),
   text: z
@@ -575,6 +584,7 @@ function dmParticipant(userId: string): DmParticipant | null {
       id: online.id,
       displayName: online.displayName,
       label: online.label,
+      status: activeStatus(online.status),
       role: online.role,
     };
   }
@@ -585,6 +595,7 @@ function dmParticipant(userId: string): DmParticipant | null {
     id: stored.id,
     displayName: stored.displayName,
     label: view.label,
+    status: activeStatus(stored.status),
     role: view.role,
   };
 }
@@ -631,6 +642,7 @@ function dmCandidates(userId: string): DmCandidate[] {
       id: user.id,
       displayName: online?.displayName ?? user.displayName,
       label: membership?.label,
+      status: activeStatus(online?.status ?? user.status),
       role: membership?.role ?? 'guest',
       isGuest: false,
       roleIds: membership ? [...membership.roleIds] : [],
@@ -646,6 +658,7 @@ function dmCandidates(userId: string): DmCandidate[] {
       id: online.id,
       displayName: online.displayName,
       label: online.label,
+      status: activeStatus(online.status),
       role: online.role,
       isGuest: online.isGuest,
       roleIds: online.roleIds,
@@ -894,6 +907,7 @@ async function selectServer(
       role: next.role,
       roleIds: [...next.roleIds],
       label: next.label,
+      status: activeStatus(next.status),
       platformAdmin: next.platformAdmin,
     },
     false,
@@ -2023,6 +2037,34 @@ io.on('connection', async (socket: AppSocket) => {
     }),
   );
 
+  socket.on(
+    'voice:setWhisper',
+    safe(async (payload, ack) => {
+      const targets = Array.isArray(payload?.targets)
+        ? payload.targets.filter((id: unknown): id is string => typeof id === 'string')
+        : [];
+      const result = await voice.setWhisper(sessionId, {
+        active: Boolean(payload?.active),
+        targets,
+      });
+      if (!result.ok && result.error) socket.emit('toast', { type: 'error', text: result.error });
+      ack?.(result);
+    }),
+  );
+
+  socket.on(
+    'voice:setWhisperPolicy',
+    safe(async (payload, ack) => {
+      const mode =
+        payload?.mode === 'none' ? 'none' : payload?.mode === 'selected' ? 'selected' : 'all';
+      const allowedIds = Array.isArray(payload?.allowedIds)
+        ? payload.allowedIds.filter((id: unknown): id is string => typeof id === 'string')
+        : [];
+      const result = voice.setWhisperPolicy(sessionId, { mode, allowedIds });
+      ack?.(result);
+    }),
+  );
+
   socket.on('chat:send', (payload, ack) => {
     try {
       const me = sessions.get(sessionId);
@@ -2140,7 +2182,11 @@ io.on('connection', async (socket: AppSocket) => {
 
   socket.on('dm:list', (ack) => {
     try {
-      ack?.({ ok: true, conversations: store.dmConversations(userId) });
+      const conversations = store.dmConversations(userId).map((conversation) => {
+        const peer = dmParticipant(conversation.peer.id);
+        return peer ? { ...conversation, peer } : conversation;
+      });
+      ack?.({ ok: true, conversations });
     } catch {
       ack?.({ ok: false, error: 'Не удалось загрузить личные сообщения' });
     }
@@ -2174,6 +2220,48 @@ io.on('connection', async (socket: AppSocket) => {
       ack?.(result);
     } catch (error) {
       const message = error instanceof HttpError ? error.message : 'Не удалось подать сигнал';
+      ack?.({ ok: false, error: message });
+    }
+  });
+
+  socket.on('status:set', (payload, ack) => {
+    try {
+      const me = currentAccount();
+      const body = statusSchema.parse(payload ?? {});
+      const emoji = body.emoji.trim();
+      const text = body.text.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+      let expiresAt: number | undefined;
+      if (typeof body.expiresAt === 'number' && Number.isFinite(body.expiresAt)) {
+        const now = Date.now();
+        if (body.expiresAt > now) {
+          expiresAt = Math.min(body.expiresAt, now + 30 * 24 * 60 * 60 * 1000);
+        }
+      }
+      const status: UserStatus | undefined =
+        emoji || text ? { emoji, text, ...(expiresAt ? { expiresAt } : {}) } : undefined;
+      if (!me.isGuest) {
+        const stored = store.setUserStatus(me.id, status);
+        if (!stored) {
+          ack?.({ ok: false, error: 'Аккаунт не найден' });
+          return;
+        }
+      }
+      for (const [socketId, account] of socketAccounts) {
+        if (account.id === me.id) socketAccounts.set(socketId, { ...account, status });
+      }
+      sessions.updateAccount(me.id, { status }, false);
+      sessions.broadcastUsers();
+      for (const online of sessions.sessionsOf(me.id)) {
+        sessions.getSocket(online.sessionId)?.emit('state:me', online);
+      }
+      ack?.({ ok: true, status });
+    } catch (error) {
+      const message =
+        error instanceof z.ZodError
+          ? error.issues[0]?.message ?? 'Некорректный статус'
+          : error instanceof Error
+            ? error.message
+            : 'Не удалось сохранить статус';
       ack?.({ ok: false, error: message });
     }
   });

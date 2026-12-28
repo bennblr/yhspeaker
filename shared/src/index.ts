@@ -2,6 +2,7 @@ export const APP_VERSION = '1.0.0';
 export const MAX_MESSAGE_LENGTH = 2000;
 export const MAX_DISPLAY_NAME = 32;
 export const MAX_LABEL_LENGTH = 20;
+export const MAX_STATUS_TEXT = 100;
 export const MAX_CHANNEL_NAME = 32;
 export const MAX_GROUP_NAME = 40;
 export const MAX_ROLE_NAME = 40;
@@ -114,6 +115,25 @@ export interface DeviceInfo {
   name: string;
 }
 
+export interface UserStatus {
+  emoji: string;
+  text: string;
+  // Когда статус сбрасывается (мс Unix). Не задано — статус бессрочный.
+  expiresAt?: number;
+}
+
+export function activeStatus(
+  status: UserStatus | null | undefined,
+  now = Date.now(),
+): UserStatus | undefined {
+  if (!status) return undefined;
+  if (!status.emoji && !status.text) return undefined;
+  if (typeof status.expiresAt === 'number' && status.expiresAt <= now) return undefined;
+  return status;
+}
+
+export type WhisperReceiveMode = 'all' | 'selected' | 'none';
+
 export interface OnlineUser {
   // Идентификатор аккаунта: права, группы вещания, модерация, авторство сообщений.
   id: string;
@@ -127,6 +147,7 @@ export interface OnlineUser {
   username: string;
   displayName: string;
   label?: string;
+  status?: UserStatus;
   role: BaseRole;
   roleIds: string[];
   isGuest: boolean;
@@ -141,6 +162,9 @@ export interface OnlineUser {
   broadcastPriority: boolean;
   // Вещание продолжается, но звук временно не передаётся.
   broadcastSilent: boolean;
+  // Шёпот слышат только выбранные получатели, согласившиеся его принимать.
+  whispering: boolean;
+  whisperTargetIds: string[];
   screenSharing: boolean;
   // Общий администратор платформы: права администратора на всех серверах.
   platformAdmin?: boolean;
@@ -161,6 +185,7 @@ export interface AdminUser {
   username: string;
   displayName: string;
   label?: string;
+  status?: UserStatus;
   role: BaseRole;
   roleIds: string[];
   isGuest: boolean;
@@ -183,6 +208,7 @@ export interface DmParticipant {
   id: string;
   displayName: string;
   label?: string;
+  status?: UserStatus;
   role: BaseRole;
 }
 
@@ -594,6 +620,10 @@ export interface ClientToServerEvents {
   ) => void;
   'dm:read': (payload: { userId: string }) => void;
   'presence:ping': (ack?: (res: PingResult) => void) => void;
+  'status:set': (
+    payload: { emoji: string; text: string; expiresAt?: number | null },
+    ack?: (res: AckResult & { status?: UserStatus }) => void,
+  ) => void;
   'notify:set': (
     payload: Partial<NotificationPrefs>,
     ack?: (res: AckResult & { notifications?: NotificationPrefs }) => void,
@@ -626,6 +656,14 @@ export interface ClientToServerEvents {
   ) => void;
   'voice:setBroadcastSound': (
     payload: { enabled: boolean },
+    ack?: (res: AckResult) => void,
+  ) => void;
+  'voice:setWhisper': (
+    payload: { active: boolean; targets: string[] },
+    ack?: (res: AckResult) => void,
+  ) => void;
+  'voice:setWhisperPolicy': (
+    payload: { mode: WhisperReceiveMode; allowedIds: string[] },
     ack?: (res: AckResult) => void,
   ) => void;
   'mod:serverMute': (

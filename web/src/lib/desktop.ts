@@ -1,4 +1,4 @@
-import type { BroadcastMode } from './settings';
+import type { BroadcastMode, WhisperMode } from './settings';
 
 export interface DesktopWindowControls {
   minimize: () => Promise<void>;
@@ -88,6 +88,15 @@ export interface DesktopOverlayConfig {
   color?: string;
 }
 
+export type DesktopScreenAudioMode = 'off' | 'system' | 'window';
+
+export interface DesktopWindowAudioResult {
+  ok: boolean;
+  error?: string;
+  sampleRate?: number;
+  channels?: number;
+}
+
 export interface DesktopScreenSource {
   id: string;
   name: string;
@@ -127,7 +136,15 @@ export interface DesktopBridge {
   onOverlayConfig?: (callback: (config: DesktopOverlayConfig) => void) => () => void;
   // Появилось в клиенте 1.0.10: выбор экрана или окна для демонстрации.
   getScreenSources?: () => Promise<DesktopScreenSource[]>;
-  selectScreenSource?: (sourceId: string) => Promise<boolean>;
+  selectScreenSource?: (
+    sourceId: string,
+    options?: { audio?: DesktopScreenAudioMode },
+  ) => Promise<boolean>;
+  // Захват звука только выбранного окна (Windows).
+  startWindowAudio?: (sourceId: string) => Promise<DesktopWindowAudioResult>;
+  stopWindowAudio?: () => Promise<boolean>;
+  onWindowAudioChunk?: (callback: (chunk: Uint8Array | ArrayBuffer) => void) => () => void;
+  onWindowAudioEnded?: (callback: (info: { error?: string }) => void) => () => void;
   onPtt: (callback: (down: boolean) => void) => () => void;
   onMicToggle: (callback: () => void) => () => void;
   setBroadcastKeys: (bindings: BroadcastBinding[]) => Promise<number>;
@@ -135,6 +152,10 @@ export interface DesktopBridge {
   // Появилось в клиенте 1.0.6: режим удержания для вещания. В старых
   // сборках этого метода нет, поэтому он необязательный.
   onBroadcastState?: (callback: (event: BroadcastStateEvent) => void) => () => void;
+  // Шёпот: глобальная клавиша удержания или переключения.
+  setWhisperHotkey?: (accelerator: string, mode: WhisperMode) => Promise<boolean>;
+  onWhisperState?: (callback: (active: boolean) => void) => () => void;
+  onWhisperToggle?: (callback: () => void) => () => void;
   hotkeysAvailable: () => Promise<boolean>;
   changeServer: () => void;
   listServers: () => Promise<DesktopServerInfo[]>;

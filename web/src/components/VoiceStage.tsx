@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Ear,
   HeadphoneOff,
   Loader2,
   LogOut,
@@ -23,6 +24,7 @@ import {
 } from '@tsds/shared';
 import { Avatar } from './Avatar';
 import { LabelBadge } from './LabelBadge';
+import { StatusEmoji, StatusText } from './StatusBadge';
 import { UserMenu } from './UserMenu';
 import { useApp } from '../lib/store';
 import { cn } from '../lib/utils';
@@ -32,11 +34,19 @@ import {
   joinVoice,
   openScreenViewer,
   setBroadcastSound,
+  setScreenQuality,
   stopBroadcast,
   toggleBroadcastAll,
   toggleBroadcastGroup,
+  toggleScreenAudio,
   toggleScreenShare,
+  toggleWhisper,
 } from '../lib/actions';
+import {
+  SCREEN_QUALITIES,
+  screenQualityPreset,
+  type ScreenQualityId,
+} from '../lib/screenShare';
 
 function VideoPreview({ stream, muted = true }: { stream: MediaStream; muted?: boolean }) {
   const ref = useRef<HTMLVideoElement>(null);
@@ -62,6 +72,8 @@ function ParticipantTile({
   const groups = useApp((state) => state.broadcastGroups);
   const voiceContext = useApp((state) => state.voiceContext);
   const roles = useApp((state) => state.roles);
+  const allUsers = useApp((state) => state.users);
+  const me = useApp((state) => state.me);
   const localMuted = useApp((state) => state.localMuted.includes(user.id));
   const volume = useApp((state) => state.userVolumes[user.id] ?? 1);
   const toggleLocalMute = useApp((state) => state.toggleLocalMute);
@@ -70,6 +82,14 @@ function ParticipantTile({
     voiceContext?.serverId && user.voiceServerId === voiceContext.serverId
       ? voiceContext.groups
       : groups;
+  const whisperTargeted =
+    user.whispering && Boolean(me && user.id !== me.id && user.whisperTargetIds.includes(me.id));
+  const whisperTargetNames = isSelf
+    ? allUsers
+        .filter((item) => user.whisperTargetIds.includes(item.id))
+        .map((item) => item.displayName)
+        .filter((name, index, list) => list.indexOf(name) === index)
+    : [];
 
   return (
     <div
@@ -78,7 +98,27 @@ function ParticipantTile({
         speaking ? 'border-ok/40 bg-ok/[0.05]' : 'border-line hover:border-line/80',
       )}
     >
-      <div className="absolute left-2 top-2 flex items-center gap-1">
+      <div className="absolute left-2 top-2 flex flex-wrap items-center gap-1">
+        {user.whispering && (
+          <span
+            className={cn(
+              'flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide',
+              whisperTargeted ? 'bg-accent/20 text-accent' : 'bg-white/10 text-slate-300',
+            )}
+            title={
+              isSelf
+                ? whisperTargetNames.length > 0
+                  ? `Шёпот для: ${whisperTargetNames.join(', ')}`
+                  : 'Шёпот'
+                : whisperTargeted
+                  ? 'Шепчет вам'
+                  : 'Шёпот выбранным получателям'
+            }
+          >
+            <Ear className="h-2.5 w-2.5" />
+            {isSelf ? 'шёпот' : whisperTargeted ? 'вам' : 'шёпот'}
+          </span>
+        )}
         {user.broadcasting && (
           <span
             className="flex items-center gap-1 rounded-full bg-ok/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-ok"
@@ -127,6 +167,7 @@ function ParticipantTile({
           >
             {user.displayName}
           </span>
+          <StatusEmoji status={user.status} className="text-[13px]" />
           <LabelBadge label={user.label} />
           {user.role === 'admin' && (
             <span title="Администратор" className="shrink-0">
@@ -153,6 +194,7 @@ function ParticipantTile({
           )}
           {roleLabel(user, roles)}
         </div>
+        <StatusText status={user.status} className="mt-0.5 block text-[11px] text-slate-300" />
       </div>
 
       <div className="flex items-center gap-1.5 text-muted">
@@ -316,6 +358,7 @@ export function VoiceStage({ channel }: { channel: Channel }) {
   const screens = useApp((state) => state.voice.remoteScreens);
   const roles = useApp((state) => state.roles);
   const broadcastGroups = useApp((state) => state.broadcastGroups);
+  const settings = useApp((state) => state.settings);
 
   const canModerate = hasPermission(me, roles, 'moderate');
   const canBroadcast = hasPermission(me, roles, 'broadcast');
@@ -324,13 +367,15 @@ export function VoiceStage({ channel }: { channel: Channel }) {
   const connecting = voice.connecting && voice.channelId === channel.id;
   const speakingSet = new Set(speaking);
   const localScreen = voice.localScreen;
+  const screenAudioLabel = voice.screenAudioSource === 'window' ? 'Звук окна' : 'Системный звук';
+  const screenQualityLabel = screenQualityPreset(voice.screenQuality).label;
 
   const screenCards = [
     ...(localScreen
       ? [
           {
             sessionId: me?.sessionId ?? 'self',
-            name: 'Ваш экран',
+            name: `Ваш экран · ${screenQualityLabel}`,
             stream: localScreen,
             local: true,
           },
@@ -364,12 +409,41 @@ export function VoiceStage({ channel }: { channel: Channel }) {
                 <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/85 to-transparent px-3 pb-2 pt-6">
                   <span className="truncate text-xs font-medium text-slate-200">{card.name}</span>
                   {card.local ? (
-                    <button
-                      className="rounded-md bg-black/50 px-2 py-1 text-[10px] text-slate-200 hover:bg-black/70"
-                      onClick={toggleScreenShare}
-                    >
-                      Остановить
-                    </button>
+                    <span className="flex shrink-0 items-center gap-1">
+                      {voice.screenAudioAvailable && (
+                        <button
+                          type="button"
+                          aria-pressed={voice.screenAudioEnabled}
+                          aria-label={
+                            voice.screenAudioEnabled
+                              ? `Выключить ${screenAudioLabel.toLowerCase()} демонстрации`
+                              : `Включить ${screenAudioLabel.toLowerCase()} демонстрации`
+                          }
+                          title={
+                            voice.screenAudioEnabled
+                              ? `Выключить передачу (${screenAudioLabel.toLowerCase()}), не останавливая показ`
+                              : `Включить передачу (${screenAudioLabel.toLowerCase()})`
+                          }
+                          className={cn(
+                            'rounded-md bg-black/50 p-1 hover:bg-black/70',
+                            voice.screenAudioEnabled ? 'text-ok' : 'text-danger',
+                          )}
+                          onClick={toggleScreenAudio}
+                        >
+                          {voice.screenAudioEnabled ? (
+                            <Volume2 className="h-3.5 w-3.5" />
+                          ) : (
+                            <VolumeX className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      )}
+                      <button
+                        className="rounded-md bg-black/50 px-2 py-1 text-[10px] text-slate-200 hover:bg-black/70"
+                        onClick={toggleScreenShare}
+                      >
+                        Остановить
+                      </button>
+                    </span>
                   ) : (
                     <button
                       className="rounded-md bg-accent/90 px-2 py-1 text-[10px] font-medium text-white hover:bg-accent"
@@ -408,6 +482,7 @@ export function VoiceStage({ channel }: { channel: Channel }) {
                 >
                   <Avatar id={user.id} name={user.displayName} size="xs" />
                   <span className="text-xs text-slate-300">{user.displayName}</span>
+                  <StatusEmoji status={user.status} className="text-[11px]" />
                 </div>
               ))}
             </div>
@@ -441,6 +516,69 @@ export function VoiceStage({ channel }: { channel: Channel }) {
               <MonitorUp className="h-3.5 w-3.5" />
               {voice.localScreen ? 'Остановить показ' : 'Показать экран'}
             </button>
+            <button
+              type="button"
+              aria-pressed={voice.whisperActive}
+              className={cn(
+                'btn-ghost h-8 px-3 text-xs',
+                voice.whisperActive && 'border-accent/50 bg-accent/10 text-accent',
+              )}
+              onClick={toggleWhisper}
+              title={
+                settings.whisperTargetIds.length === 0
+                  ? 'Выберите получателей шёпота в настройках'
+                  : voice.whisperActive
+                    ? 'Выключить шёпот'
+                    : `Шептать выбранным участникам (${settings.whisperTargetIds.length})`
+              }
+            >
+              <Ear className="h-3.5 w-3.5" />
+              {voice.whisperActive ? 'Шёпот вкл' : 'Шёпот'}
+            </button>
+            {voice.localScreen && voice.screenAudioAvailable && (
+              <button
+                type="button"
+                aria-pressed={voice.screenAudioEnabled}
+                className={cn(
+                  'btn-ghost h-8 px-3 text-xs',
+                  voice.screenAudioEnabled
+                    ? 'border-ok/40 bg-ok/10 text-ok'
+                    : 'border-danger/40 bg-danger/10 text-danger',
+                )}
+                onClick={toggleScreenAudio}
+                title={
+                  voice.screenAudioEnabled
+                    ? `Выключить передачу (${screenAudioLabel.toLowerCase()}), не останавливая показ`
+                    : `Включить передачу (${screenAudioLabel.toLowerCase()})`
+                }
+              >
+                {voice.screenAudioEnabled ? (
+                  <Volume2 className="h-3.5 w-3.5" />
+                ) : (
+                  <VolumeX className="h-3.5 w-3.5" />
+                )}
+                {screenAudioLabel} {voice.screenAudioEnabled ? 'вкл' : 'выкл'}
+              </button>
+            )}
+            {voice.localScreen && (
+              <label
+                className="flex h-8 items-center gap-1.5 rounded-lg border border-line bg-panel3 px-2 text-[11px] text-muted"
+                title="Качество трансляции экрана"
+              >
+                Качество
+                <select
+                  value={voice.screenQuality}
+                  onChange={(event) => setScreenQuality(event.target.value as ScreenQualityId)}
+                  className="cursor-pointer bg-transparent text-xs font-medium text-slate-200 outline-none"
+                >
+                  {SCREEN_QUALITIES.map((preset) => (
+                    <option key={preset.id} value={preset.id} className="bg-panel text-slate-200">
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             {canBroadcast && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <button

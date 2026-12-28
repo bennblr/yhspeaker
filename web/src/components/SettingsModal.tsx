@@ -21,7 +21,11 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { MAX_DISPLAY_NAME } from '@tsds/shared';
+import {
+  MAX_DISPLAY_NAME,
+  type OnlineUser,
+  type WhisperReceiveMode,
+} from '@tsds/shared';
 import { Modal } from './Modal';
 import { Avatar } from './Avatar';
 import { useApp } from '../lib/store';
@@ -116,6 +120,78 @@ function DeviceSelect({
         ))}
       </select>
       <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+    </div>
+  );
+}
+
+function WhisperUserPicker({
+  candidates,
+  selectedIds,
+  onToggle,
+  emptyText,
+}: {
+  candidates: OnlineUser[];
+  selectedIds: string[];
+  onToggle: (id: string) => void;
+  emptyText: string;
+}) {
+  const known = new Set(candidates.map((user) => user.id));
+  const missing = selectedIds.filter((id) => !known.has(id));
+  return (
+    <div className="rounded-xl border border-line bg-panel">
+      {candidates.length === 0 && missing.length === 0 ? (
+        <p className="px-3 py-3 text-[11px] text-muted">{emptyText}</p>
+      ) : (
+        <div className="max-h-48 space-y-0.5 overflow-y-auto p-1.5">
+          {candidates.map((user) => {
+            const checked = selectedIds.includes(user.id);
+            return (
+              <button
+                key={user.id}
+                type="button"
+                role="checkbox"
+                aria-checked={checked}
+                onClick={() => onToggle(user.id)}
+                className={cn(
+                  'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition',
+                  checked ? 'bg-accent/10 text-slate-100' : 'text-slate-300 hover:bg-white/[0.04]',
+                )}
+              >
+                <span
+                  className={cn(
+                    'flex h-4 w-4 shrink-0 items-center justify-center rounded border',
+                    checked ? 'border-accent bg-accent text-white' : 'border-line bg-panel2',
+                  )}
+                >
+                  {checked && <Check className="h-3 w-3" />}
+                </span>
+                <Avatar id={user.id} name={user.displayName} size="xs" />
+                <span className="min-w-0 flex-1 truncate text-xs font-medium">
+                  {user.displayName}
+                </span>
+                {user.channelId && <span className="shrink-0 text-[10px] text-ok">в голосе</span>}
+              </button>
+            );
+          })}
+          {missing.map((id) => (
+            <button
+              key={`missing:${id}`}
+              type="button"
+              role="checkbox"
+              aria-checked
+              onClick={() => onToggle(id)}
+              title="Пользователь сейчас не в сети"
+              className="flex w-full items-center gap-2 rounded-lg bg-accent/10 px-2 py-1.5 text-left text-slate-300 transition hover:bg-white/[0.04]"
+            >
+              <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded border border-accent bg-accent text-white">
+                <Check className="h-3 w-3" />
+              </span>
+              <span className="min-w-0 flex-1 truncate text-xs text-muted">Не в сети</span>
+              <span className="text-[10px] text-muted">убрать</span>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -319,6 +395,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const settings = useApp((state) => state.settings);
   const token = useApp((state) => state.token);
   const me = useApp((state) => state.me);
+  const users = useApp((state) => state.users);
   const notifications = useApp((state) => state.notifications);
   const broadcastGroups = useApp((state) => state.broadcastGroups);
   const voiceContext = useApp((state) => state.voiceContext);
@@ -747,12 +824,81 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   ];
   const keyTargets = [...broadcastTargets, ...priorityTargets];
 
+  const whisperCandidates = (() => {
+    const byId = new Map<string, OnlineUser>();
+    for (const user of users) {
+      if (me && user.id === me.id) continue;
+      const existing = byId.get(user.id);
+      if (!existing || (!existing.channelId && user.channelId)) byId.set(user.id, user);
+    }
+    return [...byId.values()].sort((a, b) => a.displayName.localeCompare(b.displayName, 'ru'));
+  })();
+
+  const toggleWhisperTarget = (id: string): void => {
+    const current = settings.whisperTargetIds;
+    updateSettings({
+      whisperTargetIds: current.includes(id)
+        ? current.filter((value) => value !== id)
+        : [...current, id],
+    });
+  };
+
+  const toggleWhisperAllowed = (id: string): void => {
+    const current = settings.whisperAllowedIds;
+    updateSettings({
+      whisperAllowedIds: current.includes(id)
+        ? current.filter((value) => value !== id)
+        : [...current, id],
+    });
+  };
+
+  function withoutAccelerator(keys: BroadcastKeys, accelerator: string): BroadcastKeys {
+    if (!accelerator) return keys;
+    const groups = { ...keys.groups };
+    for (const [id, value] of Object.entries(groups)) {
+      if (value === accelerator) delete groups[id];
+    }
+    return { all: keys.all === accelerator ? '' : keys.all, groups };
+  }
+
+  function setMicKey(accelerator: string): void {
+    if (accelerator && accelerator === settings.whisperKey) {
+      toast('error', 'Эта клавиша назначена шёпоту — выберите другую');
+      return;
+    }
+    updateSettings({ pttKey: accelerator });
+  }
+
+  function setWhisperKey(accelerator: string): void {
+    if (accelerator && accelerator === settings.pttKey) {
+      toast('error', 'Эта клавиша назначена микрофону — выберите другую');
+      return;
+    }
+    updateSettings({
+      whisperKey: accelerator,
+      broadcastKeys: accelerator
+        ? withoutAccelerator(settings.broadcastKeys, accelerator)
+        : settings.broadcastKeys,
+      priorityKeys: accelerator
+        ? withoutAccelerator(settings.priorityKeys, accelerator)
+        : settings.priorityKeys,
+    });
+  }
+
+  function setWhisperReceiveMode(mode: WhisperReceiveMode): void {
+    updateSettings({ whisperReceiveMode: mode });
+  }
+
   // Одна клавиша управляет одной целью. Занятую клавишу забираем у прежней
   // цели, иначе второе назначение молча проигрывало бы первому.
   function setBroadcastKey(target: KeyTarget, accelerator: string): void {
     const priority = target.owner === 'priority';
     if (accelerator && accelerator === settings.pttKey) {
       toast('error', 'Эта клавиша назначена микрофону — выберите другую');
+      return;
+    }
+    if (accelerator && accelerator === settings.whisperKey) {
+      toast('error', 'Эта клавиша назначена шёпоту — выберите другую');
       return;
     }
     const release = (keys: BroadcastKeys, owner: 'broadcast' | 'priority'): BroadcastKeys => {
@@ -791,6 +937,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     if (value === settings.pttKey) {
       return 'Клавиша занята клавишей микрофона — выберите другую.';
     }
+    if (settings.whisperKey && value === settings.whisperKey) {
+      return 'Клавиша занята шёпотом — выберите другую.';
+    }
     const taken = keyTargets.some(
       (item) =>
         item.value === value && !(item.owner === target.owner && item.id === target.id),
@@ -803,6 +952,21 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }
     return null;
   };
+
+  const whisperKeyWarning = (() => {
+    const value = settings.whisperKey;
+    if (!value) return null;
+    if (value === settings.pttKey) {
+      return 'Клавиша занята клавишей микрофона — выберите другую.';
+    }
+    if (keyTargets.some((item) => item.value === value)) {
+      return 'Клавиша занята вещанием — при назначении она перейдёт шёпоту.';
+    }
+    if (desktop && !value.includes('+') && !isMouseAccelerator(value)) {
+      return 'Одиночная клавиша будет срабатывать в любой программе, в том числе при вводе текста и в играх. Надёжнее добавить Ctrl, Alt или Shift.';
+    }
+    return null;
+  })();
 
   return (
     <Modal
@@ -1184,7 +1348,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
               <label className="label">Клавиша или кнопка мыши</label>
               <HotkeyRecorder
                 value={settings.pttKey}
-                onChange={(value) => updateSettings({ pttKey: value })}
+                onChange={setMicKey}
                 warning={null}
                 allowMouse
                 allowClear={false}
@@ -1204,6 +1368,121 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                 приложение, в меню иконки можно переключить микрофон.
               </p>
             )}
+          </div>
+        </Section>
+
+        <Section icon={Users} title="Шёпот">
+          <div className="space-y-4">
+            <p className="text-[11px] leading-relaxed text-muted">
+              Шёпот слышат только выбранные участники. Остальные в канале и слушатели вещания
+              его не слышат. Получатель тоже может ограничить, от кого принимать шёпот.
+            </p>
+            <div>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label className="label mb-0">Кому шептать</label>
+                <span className="text-[10px] text-muted">
+                  Выбрано: {settings.whisperTargetIds.length}
+                </span>
+              </div>
+              <WhisperUserPicker
+                candidates={whisperCandidates}
+                selectedIds={settings.whisperTargetIds}
+                onToggle={toggleWhisperTarget}
+                emptyText="Других участников пока нет."
+              />
+            </div>
+            <div className="space-y-2">
+              <div>
+                <label className="label">Клавиша шёпота</label>
+                <HotkeyRecorder
+                  value={settings.whisperKey}
+                  onChange={setWhisperKey}
+                  warning={whisperKeyWarning}
+                  allowMouse
+                />
+              </div>
+              <div>
+                <label className="label">Режим шёпота</label>
+                <div className="relative">
+                  <select
+                    className="input appearance-none pr-9"
+                    value={settings.whisperMode}
+                    onChange={(event) =>
+                      updateSettings({
+                        whisperMode: event.target.value === 'toggle' ? 'toggle' : 'ptt',
+                      })
+                    }
+                  >
+                    <option value="ptt">Удержание (push-to-talk)</option>
+                    <option value="toggle">Переключение (нажал — включил или выключил)</option>
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                </div>
+              </div>
+              <p className="text-[11px] leading-relaxed text-muted">
+                {settings.whisperMode === 'ptt'
+                  ? 'Шёпот идёт, пока удерживается назначенная клавиша или кнопка мыши.'
+                  : 'Нажатие включает шёпот, повторное нажатие выключает.'}{' '}
+                {desktop
+                  ? 'В приложении для Windows клавиша работает глобально, даже когда окно свёрнуто.'
+                  : 'В браузере клавиша работает, когда вкладка активна; глобально — в приложении для Windows.'}{' '}
+                Кнопка «Шёпот» в голосовом канале тоже включает и выключает его.
+              </p>
+              {settings.whisperTargetIds.length === 0 && (
+                <p className="text-[11px] leading-relaxed text-warn">
+                  Сначала выберите хотя бы одного получателя.
+                </p>
+              )}
+              {!settings.whisperKey && (
+                <p className="text-[11px] leading-relaxed text-warn">
+                  Клавиша шёпота не назначена — можно пользоваться кнопкой в канале.
+                </p>
+              )}
+            </div>
+            <div className="border-t border-line pt-3">
+              <div>
+                <label className="label">Кто может шептать вам</label>
+                <div className="relative">
+                  <select
+                    className="input appearance-none pr-9"
+                    value={settings.whisperReceiveMode}
+                    onChange={(event) =>
+                      setWhisperReceiveMode(event.target.value as WhisperReceiveMode)
+                    }
+                  >
+                    <option value="all">От всех</option>
+                    <option value="selected">Только от выбранных</option>
+                    <option value="none">Ни от кого</option>
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                </div>
+              </div>
+              {settings.whisperReceiveMode === 'selected' && (
+                <div className="mt-2">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-300">Разрешённые отправители</span>
+                    <span className="text-[10px] text-muted">
+                      Выбрано: {settings.whisperAllowedIds.length}
+                    </span>
+                  </div>
+                  <WhisperUserPicker
+                    candidates={whisperCandidates}
+                    selectedIds={settings.whisperAllowedIds}
+                    onToggle={toggleWhisperAllowed}
+                    emptyText="Выберите тех, от кого готовы слышать шёпот."
+                  />
+                  {settings.whisperAllowedIds.length === 0 && (
+                    <p className="mt-1.5 text-[11px] leading-relaxed text-warn">
+                      Пока список пуст, никто не сможет шептать вам.
+                    </p>
+                  )}
+                </div>
+              )}
+              <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                Правило действует на сервере: остальные участники не смогут отправить вам
+                шёпот, даже если выберут вас получателем.
+              </p>
+            </div>
           </div>
         </Section>
 

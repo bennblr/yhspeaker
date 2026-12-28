@@ -4,6 +4,7 @@ import type { OnlineUser } from '@tsds/shared';
 import { Modal } from './Modal';
 import { Avatar } from './Avatar';
 import { LabelBadge } from './LabelBadge';
+import { StatusEmoji, StatusText } from './StatusBadge';
 import { DeviceBadge } from './DeviceBadge';
 import { useApp } from '../lib/store';
 import { openDirectChat, pingOnline } from '../lib/actions';
@@ -120,6 +121,7 @@ export function OnlineModal({
                     >
                       {user.displayName}
                     </span>
+                    <StatusEmoji status={user.status} className="text-[13px]" />
                     <LabelBadge label={user.label} />
                     {user.role === 'admin' && (
                       <span title="Администратор" className="shrink-0">
@@ -137,6 +139,7 @@ export function OnlineModal({
                       </span>
                     )}
                   </div>
+                  <StatusText status={user.status} className="mt-0.5 block text-xs text-slate-300" />
                   <div className="mt-0.5 text-[10px] uppercase tracking-wider text-muted">
                     {roleLabel(user, roles)}
                   </div>

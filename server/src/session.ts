@@ -1,4 +1,11 @@
-import { hasPermission, type BaseRole, type DeviceInfo, type OnlineUser, type VoiceContext } from '@tsds/shared';
+import {
+  activeStatus,
+  hasPermission,
+  type BaseRole,
+  type DeviceInfo,
+  type OnlineUser,
+  type VoiceContext,
+} from '@tsds/shared';
 import type { Account } from './auth.js';
 import type { Store } from './store.js';
 import type { AppServer, AppSocket } from './types.js';
@@ -30,6 +37,7 @@ export class SessionService {
       username: account.username,
       displayName: account.displayName,
       label: account.label,
+      status: activeStatus(account.status),
       role: account.role,
       roleIds: [...account.roleIds],
       isGuest: account.isGuest,
@@ -42,6 +50,8 @@ export class SessionService {
       broadcastGroupIds: [],
       broadcastPriority: false,
       broadcastSilent: false,
+      whispering: false,
+      whisperTargetIds: [],
       screenSharing: false,
       platformAdmin: account.platformAdmin,
       voiceServerId: null,
@@ -251,6 +261,7 @@ export class SessionService {
       role: view.role,
       roleIds: [...view.roleIds],
       label: view.label,
+      status: activeStatus(online.status),
       platformAdmin: platformAdmin || undefined,
       voiceServerId: this.voiceServerOf(online),
     };

@@ -1,6 +1,23 @@
-import { HeadphoneOff, Headphones, LogOut, Mic, MicOff, MonitorUp } from 'lucide-react';
+import {
+  Ear,
+  HeadphoneOff,
+  Headphones,
+  LogOut,
+  Mic,
+  MicOff,
+  MonitorUp,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { isSelfMicMuted, useApp } from '../lib/store';
-import { leaveVoice, toggleDeafen, toggleMic, toggleScreenShare } from '../lib/actions';
+import {
+  leaveVoice,
+  toggleDeafen,
+  toggleMic,
+  toggleScreenAudio,
+  toggleScreenShare,
+  toggleWhisper,
+} from '../lib/actions';
 import { voice } from '../lib/voice';
 import { cn } from '../lib/utils';
 
@@ -65,6 +82,19 @@ export function MobileVoiceBar() {
 
       <button
         type="button"
+        onClick={toggleWhisper}
+        aria-pressed={voiceState.whisperActive}
+        aria-label={voiceState.whisperActive ? 'Выключить шёпот' : 'Шёпот выбранным участникам'}
+        className={cn(
+          'icon-btn h-11 w-11 shrink-0 rounded-xl border border-line bg-panel2',
+          voiceState.whisperActive && 'border-accent/50 bg-accent/15 text-accent',
+        )}
+      >
+        <Ear className="h-5 w-5" />
+      </button>
+
+      <button
+        type="button"
         onClick={toggleDeafen}
         aria-label={voiceState.deafened ? 'Включить звук' : 'Выключить звук'}
         className={cn(
@@ -86,6 +116,29 @@ export function MobileVoiceBar() {
           )}
         >
           <MonitorUp className="h-5 w-5" />
+        </button>
+      )}
+
+      {voiceState.localScreen && voiceState.screenAudioAvailable && (
+        <button
+          type="button"
+          onClick={toggleScreenAudio}
+          aria-pressed={voiceState.screenAudioEnabled}
+          aria-label={
+            voiceState.screenAudioEnabled
+              ? `Выключить ${voiceState.screenAudioSource === 'window' ? 'звук окна' : 'звук демонстрации'}`
+              : 'Включить звук демонстрации'
+          }
+          className={cn(
+            'icon-btn h-11 w-11 shrink-0 rounded-xl border border-line bg-panel2',
+            voiceState.screenAudioEnabled ? 'text-ok' : 'text-danger',
+          )}
+        >
+          {voiceState.screenAudioEnabled ? (
+            <Volume2 className="h-5 w-5" />
+          ) : (
+            <VolumeX className="h-5 w-5" />
+          )}
         </button>
       )}
 

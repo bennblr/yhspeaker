@@ -4,6 +4,7 @@ import type { ChatMessage } from '@tsds/shared';
 import { Avatar } from './Avatar';
 import { ChatText } from './ChatText';
 import { LabelBadge } from './LabelBadge';
+import { StatusEmoji } from './StatusBadge';
 import { useApp } from '../lib/store';
 import { sendChatMessage } from '../lib/actions';
 import { getSocket } from '../lib/socket';
@@ -18,6 +19,7 @@ const EMPTY_MESSAGES: ChatMessage[] = [];
 
 export function Chat({ channelId, placeholder }: { channelId: string; placeholder?: string }) {
   const messages = useApp((state) => state.messages[channelId] ?? EMPTY_MESSAGES);
+  const users = useApp((state) => state.users);
   const [text, setText] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -141,6 +143,10 @@ export function Chat({ channelId, placeholder }: { channelId: string; placeholde
                           >
                             {message.displayName}
                           </span>
+                          <StatusEmoji
+                            status={users.find((user) => user.id === message.userId)?.status}
+                            className="text-[12px]"
+                          />
                           <LabelBadge label={message.label} />
                           {message.role === 'admin' && (
                             <span className="flex items-center gap-1 rounded bg-accent/15 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider text-accent">

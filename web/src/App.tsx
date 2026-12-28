@@ -121,6 +121,7 @@ function collectBroadcastBindings(
 ): BroadcastBindingEntry[] {
   const bindings: BroadcastBindingEntry[] = [];
   const used = new Set([settings.pttKey]);
+  if (settings.whisperKey) used.add(settings.whisperKey);
   const add = (
     target: string,
     priority: boolean,
@@ -342,6 +343,7 @@ export function App() {
 
     socket.on('state:init', (init) => {
       useApp.getState().applyInit(init);
+      voice.syncWhisperPolicy();
       const deviceReady = voice.initDevice(init.routerRtpCapabilities);
       refreshDmConversations();
       const peer = useApp.getState().dmPeer;
@@ -785,6 +787,94 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (!desktop?.setWhisperHotkey) return;
+    void desktop.setWhisperHotkey(settings.whisperKey, settings.whisperMode);
+  }, [settings.whisperKey, settings.whisperMode]);
+
+  useEffect(() => {
+    if (!desktop?.onWhisperState || !desktop.onWhisperToggle) return;
+    const offState = desktop.onWhisperState((active) => {
+      const state = useApp.getState();
+      if (state.settings.whisperMode !== 'ptt') return;
+      if (!state.voice.channelId) return;
+      voice.setWhisperActive(active);
+    });
+    const offToggle = desktop.onWhisperToggle(() => {
+      const state = useApp.getState();
+      if (state.settings.whisperMode !== 'toggle') return;
+      if (!state.voice.channelId) return;
+      voice.toggleWhisper();
+    });
+    return () => {
+      offState();
+      offToggle();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!settings.whisperKey || !voiceChannelId) return;
+    const desktopGlobal = Boolean(
+      desktop && globalHotkeys && desktop.setWhisperHotkey && desktop.onWhisperState,
+    );
+    const down = (event: KeyboardEvent) => {
+      if (event.repeat || isTypingTarget(event.target)) return;
+      if (!matchesPttKey(event, settings.whisperKey)) return;
+      event.preventDefault();
+      if (desktopGlobal) return;
+      if (settings.whisperMode === 'toggle') voice.toggleWhisper();
+      else voice.setWhisperActive(true);
+    };
+    const up = (event: KeyboardEvent) => {
+      if (desktopGlobal) return;
+      if (settings.whisperMode !== 'ptt') return;
+      if (!matchesPttRelease(event, settings.whisperKey)) return;
+      voice.setWhisperActive(false);
+    };
+    const pointerDown = (event: PointerEvent) => {
+      if (event.button === 0 || isTypingTarget(event.target)) return;
+      if (!matchesPointerKey(event, settings.whisperKey)) return;
+      event.preventDefault();
+      if (desktopGlobal) return;
+      if (settings.whisperMode === 'toggle') voice.toggleWhisper();
+      else voice.setWhisperActive(true);
+    };
+    const pointerUp = (event: PointerEvent) => {
+      if (desktopGlobal) return;
+      if (settings.whisperMode !== 'ptt') return;
+      if (!matchesPointerRelease(event, settings.whisperKey)) return;
+      event.preventDefault();
+      voice.setWhisperActive(false);
+    };
+    const auxClick = (event: MouseEvent) => {
+      if (event.button !== 0 && matchesPointerKey(event, settings.whisperKey)) {
+        event.preventDefault();
+      }
+    };
+    const release = () => {
+      if (settings.whisperMode === 'ptt') voice.setWhisperActive(false);
+    };
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    window.addEventListener('pointerdown', pointerDown);
+    window.addEventListener('pointerup', pointerUp);
+    window.addEventListener('auxclick', auxClick);
+    if (!desktopGlobal) {
+      window.addEventListener('blur', release);
+      document.addEventListener('visibilitychange', release);
+    }
+    return () => {
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+      window.removeEventListener('pointerdown', pointerDown);
+      window.removeEventListener('pointerup', pointerUp);
+      window.removeEventListener('auxclick', auxClick);
+      window.removeEventListener('blur', release);
+      document.removeEventListener('visibilitychange', release);
+      voice.setWhisperActive(false);
+    };
+  }, [settings.whisperKey, settings.whisperMode, voiceChannelId, globalHotkeys]);
+
+  useEffect(() => {
     if (!desktop?.setOverlayState) return;
     // Оверлей канала живёт в отдельном окне поверх всех: ему нужен только
     // состав голосового канала, вещающие на весь сервер и кто говорит.
@@ -795,7 +885,9 @@ export function App() {
       const channel = state.channels.find((item) => item.id === channelId);
       const speaking = new Set(state.speakingAll);
       const selfSessionId = state.me?.sessionId ?? '';
-      const pttSpeaking = state.settings.mode === 'ptt' && state.voice.pttActive;
+      const pttSpeaking =
+        state.voice.whisperActive ||
+        (state.settings.mode === 'ptt' && state.voice.pttActive);
       // Слышимые вещатели приходят с сервера: на весь сервер или на наши
       // группы. Состав групп остальным участникам не раскрывается.
       const broadcasters = new Set(state.audibleBroadcasters);
@@ -860,7 +952,7 @@ export function App() {
       !voiceState.muted &&
       !voiceState.deafened &&
       !serverMuted &&
-      (settings.mode !== 'ptt' || voiceState.pttActive);
+      (settings.mode !== 'ptt' || voiceState.pttActive || voiceState.whisperActive);
     const state = {
       inCall: Boolean(voiceChannelId),
       on: micOn,
@@ -879,6 +971,7 @@ export function App() {
     voiceState.muted,
     voiceState.deafened,
     voiceState.pttActive,
+    voiceState.whisperActive,
     me?.serverMuted,
     me?.broadcasting,
     settings.mode,

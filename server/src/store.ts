@@ -13,8 +13,14 @@ import type {
   NotificationPrefs,
   Role,
   RolePermissions,
+  UserStatus,
 } from '@tsds/shared';
-import { BASE_ROLES, DEFAULT_NOTIFICATION_PREFS, NO_PERMISSIONS } from '@tsds/shared';
+import {
+  BASE_ROLES,
+  DEFAULT_NOTIFICATION_PREFS,
+  NO_PERMISSIONS,
+  activeStatus,
+} from '@tsds/shared';
 
 // Аккаунт общий для всего сервиса: один логин и пароль, а серверы — это
 // пространства внутри него, как в Discord. Роль, метка и набор ролей живут
@@ -30,6 +36,8 @@ export interface StoredUser {
   lastServerId?: string;
   // Настройки уведомлений аккаунта.
   notifications?: NotificationPrefs;
+  // Статус как в Slack: смайлик и короткий текст.
+  status?: UserStatus;
   // Общий администратор платформы: входит на любой сервер под своим логином.
   platformAdmin?: boolean;
   platformLogin?: string;
@@ -789,6 +797,15 @@ export class Store {
     return user;
   }
 
+  setUserStatus(id: string, status: UserStatus | undefined): StoredUser | undefined {
+    const user = this.userById(id);
+    if (!user) return undefined;
+    if (status) user.status = status;
+    else delete user.status;
+    this.saveNow();
+    return user;
+  }
+
   deleteUser(id: string): boolean {
     const before = this.data.users.length;
     this.data.users = this.data.users.filter((u) => u.id !== id);
@@ -845,6 +862,7 @@ export class Store {
         username: user.username,
         displayName: user.displayName,
         label: membership.label,
+        status: activeStatus(user.status),
         role: membership.role,
         roleIds: [...membership.roleIds],
         isGuest: false,

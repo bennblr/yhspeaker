@@ -6,11 +6,36 @@ contextBridge.exposeInMainWorld('la2speak', {
   isDesktop: true,
   platform: process.platform,
   setPttKey: (accelerator) => ipcRenderer.invoke('ptt:set-key', accelerator),
+  setWhisperHotkey: (accelerator, mode) =>
+    ipcRenderer.invoke('whisper:set-key', accelerator, mode),
+  onWhisperState: (callback) => {
+    const listener = (_event, active) => callback(Boolean(active));
+    ipcRenderer.on('whisper:state', listener);
+    return () => ipcRenderer.removeListener('whisper:state', listener);
+  },
+  onWhisperToggle: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('whisper:toggle', listener);
+    return () => ipcRenderer.removeListener('whisper:toggle', listener);
+  },
   setMicMode: (mode) => ipcRenderer.invoke('mic:set-mode', mode),
   setMicState: (state) => ipcRenderer.send('mic:state', state),
   setOverlayState: (state) => ipcRenderer.send('overlay:set-state', state),
   getScreenSources: () => ipcRenderer.invoke('screen:get-sources'),
-  selectScreenSource: (sourceId) => ipcRenderer.invoke('screen:select-source', sourceId),
+  selectScreenSource: (sourceId, options) =>
+    ipcRenderer.invoke('screen:select-source', sourceId, options),
+  startWindowAudio: (sourceId) => ipcRenderer.invoke('screen:start-window-audio', sourceId),
+  stopWindowAudio: () => ipcRenderer.invoke('screen:stop-window-audio'),
+  onWindowAudioChunk: (callback) => {
+    const listener = (_event, chunk) => callback(chunk);
+    ipcRenderer.on('screen:window-audio-chunk', listener);
+    return () => ipcRenderer.removeListener('screen:window-audio-chunk', listener);
+  },
+  onWindowAudioEnded: (callback) => {
+    const listener = (_event, info) => callback(info ?? {});
+    ipcRenderer.on('screen:window-audio-ended', listener);
+    return () => ipcRenderer.removeListener('screen:window-audio-ended', listener);
+  },
   getOverlayConfig: () => ipcRenderer.invoke('overlay:get-config'),
   setOverlayConfig: (patch) => ipcRenderer.invoke('overlay:set-config', patch),
   setOverlayEditMode: (editing) => ipcRenderer.invoke('overlay:set-edit', editing),

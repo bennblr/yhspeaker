@@ -4,6 +4,7 @@ import type { DmCandidate } from '@tsds/shared';
 import { Modal } from './Modal';
 import { Avatar } from './Avatar';
 import { LabelBadge } from './LabelBadge';
+import { StatusEmoji } from './StatusBadge';
 import { useApp } from '../lib/store';
 import { loadDmParticipants, openDirectChat } from '../lib/actions';
 import { roleLabel } from '../lib/roles';
@@ -53,6 +54,7 @@ export function NewDmDialog({
               ...candidate,
               displayName: live.displayName,
               label: live.label,
+              status: live.status,
               role: live.role,
               isGuest: live.isGuest,
               roleIds: live.roleIds,
@@ -68,6 +70,7 @@ export function NewDmDialog({
         id: live.id,
         displayName: live.displayName,
         label: live.label,
+        status: live.status,
         role: live.role,
         isGuest: live.isGuest,
         roleIds: live.roleIds,
@@ -139,6 +142,7 @@ export function NewDmDialog({
                 <span className="truncate text-sm font-medium text-slate-100">
                   {user.displayName}
                 </span>
+                <StatusEmoji status={user.status} className="text-[12px]" />
                 <LabelBadge label={user.label} />
               </span>
               <span className="flex items-center gap-1.5 truncate text-[11px] text-muted">

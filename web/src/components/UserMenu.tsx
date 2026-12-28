@@ -10,6 +10,7 @@ import {
 import { Avatar } from './Avatar';
 import { DeviceBadge } from './DeviceBadge';
 import { LabelBadge } from './LabelBadge';
+import { StatusText } from './StatusBadge';
 import { LabelForm } from './LabelForm';
 import { showCredentials } from './CredentialsDialog';
 import { useApp } from '../lib/store';
@@ -131,13 +132,18 @@ export function UserMenu({
         className="fixed z-[70] animate-rise overflow-y-auto rounded-xl border border-line bg-[#0b0e15] p-1.5 text-left shadow-panel"
         style={{ left, top, width, maxHeight }}
       >
-        <div className="flex items-center gap-2 px-2.5 py-2">
+        <div className="flex items-start gap-2 px-2.5 py-2">
           <Avatar id={user.id} name={user.displayName} size="xs" />
-          <span className="min-w-0 flex-1 truncate text-xs font-semibold text-slate-200">
-            {user.displayName}
-          </span>
-          <LabelBadge label={user.label} />
-          <DeviceBadge device={user.device} deviceName={user.deviceName} className="ml-auto" />
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-xs font-semibold text-slate-200">
+                {user.displayName}
+              </span>
+              <LabelBadge label={user.label} />
+            </div>
+            <StatusText status={user.status} className="mt-0.5 block text-[10px] text-slate-300" />
+          </div>
+          <DeviceBadge device={user.device} deviceName={user.deviceName} className="ml-auto shrink-0" />
         </div>
 
         <div className="rounded-lg px-2.5 pb-2 pt-1">

@@ -17,9 +17,10 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { hasPermission, type Channel, type OnlineUser } from '@tsds/shared';
+import { activeStatus, hasPermission, type Channel, type OnlineUser } from '@tsds/shared';
 import { Avatar } from './Avatar';
 import { LabelBadge } from './LabelBadge';
+import { StatusEmoji } from './StatusBadge';
 import { OnlineModal } from './OnlineModal';
 import { UserBar } from './UserBar';
 import { UserMenu } from './UserMenu';
@@ -33,6 +34,7 @@ import {
   selectChannel,
 } from '../lib/actions';
 import { primaryRole, roleLabel } from '../lib/roles';
+import { statusLabel } from '../lib/status';
 
 interface DragState {
   user: OnlineUser | null;
@@ -64,6 +66,7 @@ function ParticipantRow({ user, speaking }: { user: OnlineUser; speaking: boolea
   const volume = useApp((state) => state.userVolumes[user.id] ?? 1);
   const toggleLocalMute = useApp((state) => state.toggleLocalMute);
   const primary = user.role === 'member' ? primaryRole(user, roles) : null;
+  const status = activeStatus(user.status);
   const drag = useContext(DragContext);
   const draggable = drag !== null && canDragUser(user);
   const dragging = drag?.user?.sessionId === user.sessionId;
@@ -81,7 +84,7 @@ function ParticipantRow({ user, speaking }: { user: OnlineUser; speaking: boolea
         draggable && 'cursor-grab active:cursor-grabbing',
         dragging && 'opacity-40',
       )}
-      title={`${user.displayName}${user.label ? ` (${user.label})` : ''} · ${roleLabel(user, roles)}${user.broadcasting ? ' — вещает' : ''}${draggable ? ' · перетащите в другой канал' : ''}`}
+      title={`${user.displayName}${status ? ` — ${statusLabel(status)}` : ''}${user.label ? ` (${user.label})` : ''} · ${roleLabel(user, roles)}${user.broadcasting ? ' — вещает' : ''}${draggable ? ' · перетащите в другой канал' : ''}`}
     >
       <Avatar id={user.id} name={user.displayName} size="xs" speaking={speaking} />
       <span
@@ -94,6 +97,7 @@ function ParticipantRow({ user, speaking }: { user: OnlineUser; speaking: boolea
       >
         {user.displayName}
       </span>
+      <StatusEmoji status={user.status} className="text-[11px]" />
       {!isSelf && (
         <>
           <button
@@ -179,6 +183,7 @@ function CompactParticipants({ users, speaking }: { users: OnlineUser[]; speakin
     <div className="flex flex-wrap gap-1 px-2 pb-1.5 pt-0.5">
       {users.map((user) => {
         const primary = user.role === 'member' ? primaryRole(user, roles) : null;
+        const status = activeStatus(user.status);
         const isSpeaking = speaking.has(user.sessionId);
         const localMuted = localMutedIds.includes(user.id);
         const volume = userVolumes[user.id] ?? 1;
@@ -190,7 +195,7 @@ function CompactParticipants({ users, speaking }: { users: OnlineUser[]; speakin
             draggable={draggable}
             onDragStart={draggable ? (event) => drag.start(event, user) : undefined}
             onDragEnd={draggable ? drag.end : undefined}
-            title={`${user.displayName}${user.label ? ` (${user.label})` : ''} · ${roleLabel(user, roles)}${user.broadcasting ? ' — вещает' : ''}`}
+            title={`${user.displayName}${status ? ` — ${statusLabel(status)}` : ''}${user.label ? ` (${user.label})` : ''} · ${roleLabel(user, roles)}${user.broadcasting ? ' — вещает' : ''}`}
             className={cn(
               'flex min-w-0 max-w-full items-center gap-1 rounded-md bg-panel2/70 py-0.5 pl-0.5 pr-1.5 text-[11px] text-slate-300',
               draggable && 'cursor-grab active:cursor-grabbing',
@@ -208,6 +213,7 @@ function CompactParticipants({ users, speaking }: { users: OnlineUser[]; speakin
             >
               {user.displayName}
             </span>
+            <StatusEmoji status={user.status} className="text-[11px]" />
             {me?.id !== user.id && (
               <>
                 <button

@@ -1,6 +1,9 @@
+import type { WhisperReceiveMode } from '@tsds/shared';
+
 // Активация голосом — порог чувствительности пропускает только речь;
 // по кнопке — микрофон включается и выключается клавишей; ptt — пока зажата.
 export type PttMode = 'voice' | 'ptt' | 'toggle';
+export type WhisperMode = 'ptt' | 'toggle';
 
 // Как срабатывают горячие клавиши вещания: переключение (как раньше) или
 // удержание, пока клавиша или кнопка мыши зажата.
@@ -31,6 +34,13 @@ export interface MicSettings {
   // слушатели не слышат никого, кроме вещающего.
   priorityKeys: BroadcastKeys;
   priorityMode: BroadcastMode;
+  // Шёпот: клавиша и получатели, кому уходит звук; отдельная политика того,
+  // чей шёпот готов слышать сам пользователь.
+  whisperKey: string;
+  whisperMode: WhisperMode;
+  whisperTargetIds: string[];
+  whisperReceiveMode: WhisperReceiveMode;
+  whisperAllowedIds: string[];
   // Звуковые сигналы: потеря связи, переходы в голосовом канале и общий пинг.
   soundConnectionLost: boolean;
   soundChannelJoin: boolean;
@@ -290,6 +300,11 @@ export const DEFAULT_SETTINGS: MicSettings = {
   broadcastMode: 'toggle',
   priorityKeys: { all: '', groups: {} },
   priorityMode: 'ptt',
+  whisperKey: '',
+  whisperMode: 'ptt',
+  whisperTargetIds: [],
+  whisperReceiveMode: 'all',
+  whisperAllowedIds: [],
   soundConnectionLost: true,
   soundChannelJoin: true,
   soundChannelLeave: true,
@@ -328,8 +343,10 @@ function uniqueBroadcastKeys(
   broadcastKeys: BroadcastKeys,
   priorityKeys: BroadcastKeys,
   pttKey: string,
+  whisperKey = '',
 ): { broadcastKeys: BroadcastKeys; priorityKeys: BroadcastKeys } {
   const used = new Set([pttKey]);
+  if (whisperKey && !used.has(whisperKey)) used.add(whisperKey);
   const take = (keys: BroadcastKeys): BroadcastKeys => {
     const all = keys.all && !used.has(keys.all) ? keys.all : '';
     if (all) used.add(all);
@@ -344,6 +361,19 @@ function uniqueBroadcastKeys(
   const priority = take(priorityKeys);
   const broadcast = take(broadcastKeys);
   return { broadcastKeys: broadcast, priorityKeys: priority };
+}
+
+function normalizeIdList(value: unknown, max: number): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string' || !item || seen.has(item)) continue;
+    seen.add(item);
+    result.push(item);
+    if (result.length >= max) break;
+  }
+  return result;
 }
 
 function settingsFromStorage(): MicSettings {
@@ -384,10 +414,16 @@ export function loadSettings(): MicSettings {
       typeof parsed.pttKey === 'string' && isValidAccelerator(parsed.pttKey)
         ? parsed.pttKey
         : DEFAULT_SETTINGS.pttKey;
+    const rawWhisperKey =
+      typeof parsed.whisperKey === 'string' && isValidAccelerator(parsed.whisperKey)
+        ? parsed.whisperKey
+        : '';
+    const whisperKey = rawWhisperKey === pttKey ? '' : rawWhisperKey;
     const keys = uniqueBroadcastKeys(
       normalizeBroadcastKeys(parsed.broadcastKeys, DEFAULT_SETTINGS.broadcastKeys.all),
       normalizeBroadcastKeys(parsed.priorityKeys, ''),
       pttKey,
+      whisperKey,
     );
     if (!migratedLegacyDefault()) {
       if (keys.broadcastKeys.all === LEGACY_DEFAULT_ALL_KEY) keys.broadcastKeys.all = '';
@@ -405,6 +441,16 @@ export function loadSettings(): MicSettings {
         parsed.mode === 'ptt' ? 'ptt' : parsed.mode === 'toggle' ? 'toggle' : 'voice',
       pttKey,
       ...keys,
+      whisperKey,
+      whisperMode: parsed.whisperMode === 'toggle' ? 'toggle' : 'ptt',
+      whisperTargetIds: normalizeIdList(parsed.whisperTargetIds, 32),
+      whisperReceiveMode:
+        parsed.whisperReceiveMode === 'none'
+          ? 'none'
+          : parsed.whisperReceiveMode === 'selected'
+            ? 'selected'
+            : 'all',
+      whisperAllowedIds: normalizeIdList(parsed.whisperAllowedIds, 200),
       broadcastMode: holdSupported && parsed.broadcastMode === 'ptt' ? 'ptt' : 'toggle',
       priorityMode: holdSupported && parsed.priorityMode === 'ptt' ? 'ptt' : 'toggle',
     };

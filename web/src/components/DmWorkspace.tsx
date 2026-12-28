@@ -3,6 +3,7 @@ import { ArrowLeft, MessageCircle, Search, SquarePen } from 'lucide-react';
 import type { DmConversation } from '@tsds/shared';
 import { Avatar } from './Avatar';
 import { LabelBadge } from './LabelBadge';
+import { StatusEmoji } from './StatusBadge';
 import { DirectChat } from './DirectChat';
 import { NewDmDialog } from './NewDmDialog';
 import { useApp } from '../lib/store';
@@ -46,6 +47,8 @@ function ConversationRow({
   meId: string | undefined;
 }) {
   const { peer, last } = conversation;
+  const livePeer = useApp((state) => state.users.find((user) => user.id === peer.id));
+  const status = livePeer ? livePeer.status : peer.status;
   const own = last?.from.id === meId;
   const preview = last ? `${own ? 'Вы: ' : ''}${last.text.replace(/\s+/g, ' ')}` : 'Нет сообщений';
   return (
@@ -73,6 +76,7 @@ function ConversationRow({
             <span className="truncate text-[13px] font-semibold text-slate-100">
               {peer.displayName}
             </span>
+            <StatusEmoji status={status} className="text-[12px]" />
             <LabelBadge label={peer.label} />
           </span>
           <span

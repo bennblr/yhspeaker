@@ -4,6 +4,16 @@ import type { AppSocket } from './socket';
 import { useApp } from './store';
 import { DEFAULT_SETTINGS, MAX_USER_VOLUME, type MicSettings } from './settings';
 import { playSound } from './sounds';
+import { desktop } from './desktop';
+import { captureWindowAudio, type WindowAudioCapture } from './windowAudio';
+import {
+  screenQualityPreset,
+  screenVideoConstraints,
+  type ScreenAudioMode,
+  type ScreenAudioSource,
+  type ScreenQualityId,
+  type ScreenShareOptions,
+} from './screenShare';
 import {
   applyMicGate,
   applyRemoteLevel,
@@ -28,6 +38,10 @@ function patchVoice(patch: Parameters<ReturnType<typeof useApp.getState>['patchV
 
 function toast(type: 'ok' | 'error' | 'info', text: string): void {
   useApp.getState().pushToast(type, text);
+}
+
+function sameIdList(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
 const AUDIO_JITTER_BUFFER_MS = 120;
@@ -59,6 +73,8 @@ export class VoiceEngine {
   private micProducer: MT.Producer | null = null;
   private screenProducer: MT.Producer | null = null;
   private screenAudioProducer: MT.Producer | null = null;
+  private screenWindowAudio: WindowAudioCapture | null = null;
+  private screenWindowAudioToken: object | null = null;
   private micStream: MediaStream | null = null;
   private rawMic: MediaStream | null = null;
   private audioCtx: AudioContext | null = null;
@@ -80,6 +96,9 @@ export class VoiceEngine {
   private deafened = false;
   private readonly localMuted = new Set<string>();
   private pttActive = false;
+  private whisperActive = false;
+  private whisperRequested = false;
+  private whisperEnabling = false;
   private generation = 0;
   private lastSettings: MicSettings = { ...DEFAULT_SETTINGS };
   private remoteLevelTimer: number | null = null;
@@ -136,11 +155,13 @@ export class VoiceEngine {
       connecting: true,
       micReady: false,
       pttActive: false,
+      whisperActive: false,
       localScreen: null,
       remoteScreens: {},
       viewerSessionId: null,
     });
     this.wantMic = false;
+    this.syncWhisperPolicy();
 
     try {
       const settings = this.mySettings();
@@ -271,6 +292,8 @@ export class VoiceEngine {
 
       patchVoice({ connecting: false, micReady });
       this.applyMicGate();
+      this.emitWhisperState();
+      this.syncWhisperPolicy();
     } catch (error) {
       console.error('[voice] transports setup failed', error);
       if (generation === this.generation) {
@@ -415,7 +438,7 @@ export class VoiceEngine {
       Boolean(this.micProducer) &&
       !this.muted &&
       !this.deafened &&
-      (settings.mode !== 'ptt' || this.pttActive)
+      (settings.mode !== 'ptt' || this.pttActive || this.whisperActive)
     );
   }
 
@@ -495,6 +518,85 @@ export class VoiceEngine {
     this.applyMicGate();
   }
 
+  setWhisperActive(active: boolean): void {
+    if (!active) {
+      this.whisperRequested = false;
+      if (!this.whisperActive) return;
+      this.applyWhisperActive(false);
+      return;
+    }
+    if (this.whisperActive) return;
+    if (!this.currentChannelId) {
+      toast('info', 'Сначала войдите в голосовой канал');
+      return;
+    }
+    if (this.mySettings().whisperTargetIds.length === 0) {
+      toast('info', 'Выберите, кому шептать, в настройках');
+      return;
+    }
+    this.whisperRequested = true;
+    if (!this.wantMic || !this.micProducer) {
+      if (this.whisperEnabling) return;
+      this.whisperEnabling = true;
+      void this.enableMic().then((ok) => {
+        this.whisperEnabling = false;
+        if (!ok || !this.whisperRequested) return;
+        if (!this.currentChannelId) return;
+        if (this.mySettings().whisperTargetIds.length === 0) return;
+        this.applyWhisperActive(true);
+      });
+      return;
+    }
+    this.applyWhisperActive(true);
+  }
+
+  toggleWhisper(): void {
+    this.setWhisperActive(!this.whisperActive);
+  }
+
+  private applyWhisperActive(active: boolean): void {
+    if (!active) this.whisperRequested = false;
+    if (this.whisperActive === active) return;
+    this.whisperActive = active;
+    patchVoice({ whisperActive: active });
+    this.applyMicGate();
+    this.emitWhisperState();
+  }
+
+  private emitWhisperState(): void {
+    const socket = this.socket;
+    if (!socket?.connected) return;
+    const settings = this.mySettings();
+    const targets = settings.whisperTargetIds.slice(0, 32);
+    const active = this.whisperActive && targets.length > 0;
+    const channelId = this.currentChannelId;
+    socket.emit('voice:setWhisper', { active, targets }, (result) => {
+      if (!result?.ok) {
+        if (result?.error) toast('error', result.error);
+        if (active && this.whisperActive && this.currentChannelId === channelId) {
+          this.whisperActive = false;
+          this.whisperRequested = false;
+          patchVoice({ whisperActive: false });
+          this.applyMicGate();
+        }
+      }
+    });
+  }
+
+  syncWhisperPolicy(): void {
+    const socket = this.socket;
+    if (!socket?.connected) return;
+    const settings = this.mySettings();
+    socket.emit(
+      'voice:setWhisperPolicy',
+      {
+        mode: settings.whisperReceiveMode,
+        allowedIds: settings.whisperAllowedIds,
+      },
+      () => undefined,
+    );
+  }
+
   async enableMic(): Promise<boolean> {
     if (!this.currentChannelId) return false;
     if (this.micProducer) {
@@ -531,10 +633,35 @@ export class VoiceEngine {
       previous.noiseSuppression !== settings.noiseSuppression ||
       previous.autoGainControl !== settings.autoGainControl;
 
+    const whisperKeyChanged =
+      previous.whisperKey !== settings.whisperKey ||
+      previous.whisperMode !== settings.whisperMode;
+    const whisperTargetsChanged = !sameIdList(
+      previous.whisperTargetIds,
+      settings.whisperTargetIds,
+    );
+    const whisperPolicyChanged =
+      previous.whisperReceiveMode !== settings.whisperReceiveMode ||
+      !sameIdList(previous.whisperAllowedIds, settings.whisperAllowedIds);
+
     if (this.gainNode) this.gainNode.gain.value = settings.inputGain;
     this.applyGateSettings(settings);
     this.applyOutputVolume();
     void this.applyOutputDevice(settings);
+
+    if (whisperPolicyChanged) this.syncWhisperPolicy();
+    if (whisperKeyChanged || whisperTargetsChanged) {
+      if (
+        this.whisperActive &&
+        (whisperKeyChanged || settings.whisperTargetIds.length === 0)
+      ) {
+        this.whisperRequested = false;
+        this.whisperActive = false;
+        patchVoice({ whisperActive: false });
+        this.applyMicGate();
+      }
+      this.emitWhisperState();
+    }
 
     if (!this.currentChannelId) return;
 
@@ -815,49 +942,117 @@ export class VoiceEngine {
     }
   }
 
-  async startScreenShare(): Promise<void> {
+  async startScreenShare(options?: Partial<ScreenShareOptions>): Promise<void> {
     if (!this.sendTransport || !this.currentChannelId) {
       toast('error', 'Сначала войдите в голосовой канал');
       return;
     }
     if (this.screenProducer) return;
+
+    const state = useApp.getState().voice;
+    const quality = screenQualityPreset(options?.quality ?? state.screenQuality);
+    const audioMode: ScreenAudioMode = options?.audio ?? 'system';
+    const sourceId = options?.sourceId;
+    const sourceKind = options?.sourceKind;
+    const isDesktop = Boolean(desktop?.isDesktop);
+    const wantsSystemAudio = audioMode === 'system';
+    const wantsWindowAudio =
+      isDesktop &&
+      audioMode === 'window' &&
+      sourceKind === 'window' &&
+      Boolean(sourceId) &&
+      Boolean(desktop?.startWindowAudio);
+
     try {
-      // Звук берём вместе с экраном: браузер отдаёт звук вкладки, клиент для
-      // Windows — системный звук (loopback). Если звука нет, видео всё равно идёт.
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: 24 },
-        audio: true,
-      });
+      const displayOptions: DisplayMediaStreamOptions = {
+        video: screenVideoConstraints(quality),
+        // В приложении звук выбранного окна захватывает отдельный helper,
+        // поэтому у getDisplayMedia просим только видео.
+        audio: isDesktop ? wantsSystemAudio : audioMode !== 'off',
+      };
+      if (!isDesktop) {
+        // Подсказки Chromium: отдают звук только выбранного окна или всей системы.
+        Object.assign(displayOptions, {
+          systemAudio: audioMode === 'system' ? 'include' : 'exclude',
+          windowAudio: audioMode === 'window' ? 'window' : 'exclude',
+        });
+      }
+      const stream = await navigator.mediaDevices.getDisplayMedia(displayOptions);
       const track = stream.getVideoTracks()[0];
       if (!track) throw new Error('no video track');
+      await track.applyConstraints(screenVideoConstraints(quality)).catch(() => undefined);
+      patchVoice({
+        screenAudioAvailable: false,
+        screenAudioEnabled: false,
+        screenAudioSource: null,
+        screenQuality: quality.id,
+      });
 
       const producer = await this.sendTransport.produce({
         track,
-        encodings: [{ maxBitrate: 1_800_000 }],
-        codecOptions: { videoGoogleStartBitrate: 800 },
+        encodings: [{ maxBitrate: quality.maxBitrate }],
+        codecOptions: {
+          videoGoogleStartBitrate: quality.startBitrate,
+          videoGoogleMaxBitrate: quality.maxBitrate,
+          videoGoogleMinBitrate: Math.max(150, Math.round(quality.startBitrate / 2)),
+        },
         appData: { source: 'screen' },
       });
       this.screenProducer = producer;
       this.localScreenStream = stream;
       useApp.getState().setLocalScreen(stream);
 
-      const audioTrack = stream.getAudioTracks()[0];
-      if (audioTrack) {
+      if (wantsWindowAudio && sourceId) {
+        const token = {};
+        this.screenWindowAudioToken = token;
         try {
-          this.screenAudioProducer = await this.sendTransport.produce({
-            track: audioTrack,
-            encodings: [{ maxBitrate: 96_000 }],
-            codecOptions: { opusStereo: true, opusDtx: false },
-            appData: { source: 'screen' },
+          const capture = await captureWindowAudio(sourceId, (error) => {
+            if (this.screenWindowAudioToken !== token) return;
+            if (error) console.warn('[voice] window audio ended', error);
+            this.dropScreenAudio();
           });
-          this.screenAudioProducer.on('transportclose', () => {
-            this.screenAudioProducer = null;
-          });
+          if (this.screenWindowAudioToken !== token) {
+            capture.stop();
+          } else {
+            this.screenWindowAudio = capture;
+            stream.addTrack(capture.track);
+            try {
+              await this.produceScreenAudio(capture.track, 'window');
+            } catch (audioError) {
+              console.warn('[voice] window screen audio produce failed', audioError);
+              this.dropScreenAudio();
+            }
+          }
         } catch (audioError) {
-          // Сервер мог не принять аудиодорожку — показ экрана без звука.
-          console.warn('[voice] screen audio produce failed', audioError);
-          audioTrack.stop();
-          this.screenAudioProducer = null;
+          console.error('[voice] window audio capture failed', audioError);
+          this.screenWindowAudioToken = null;
+          toast('error', 'Не удалось захватить звук выбранного окна');
+        }
+      } else {
+        const audioTrack = stream.getAudioTracks()[0];
+        if (audioTrack) {
+          const audioSource: ScreenAudioSource = audioMode === 'window' ? 'window' : 'system';
+          try {
+            await this.produceScreenAudio(audioTrack, audioSource);
+          } catch (audioError) {
+            // Сервер мог не принять аудиодорожку — показ экрана без звука.
+            console.warn('[voice] screen audio produce failed', audioError);
+            audioTrack.stop();
+            stream.removeTrack(audioTrack);
+            this.screenAudioProducer = null;
+            patchVoice({
+              screenAudioAvailable: false,
+              screenAudioEnabled: false,
+              screenAudioSource: null,
+            });
+          }
+        } else if (audioMode !== 'off') {
+          toast(
+            'info',
+            audioMode === 'window'
+              ? 'Браузер не передал звук окна — показ идёт без звука'
+              : 'Звук недоступен для выбранного источника — показ идёт без звука',
+          );
         }
       }
 
@@ -875,11 +1070,132 @@ export class VoiceEngine {
     }
   }
 
+  private async produceScreenAudio(
+    track: MediaStreamTrack,
+    source: ScreenAudioSource,
+  ): Promise<void> {
+    if (!this.sendTransport) throw new Error('no send transport');
+    const producer = await this.sendTransport.produce({
+      track,
+      encodings: [{ maxBitrate: 128_000 }],
+      codecOptions: { opusStereo: true, opusDtx: false },
+      appData: { source: 'screen' },
+    });
+    if (!this.screenProducer) {
+      try {
+        producer.close();
+      } catch {
+        /* закрыт */
+      }
+      return;
+    }
+    this.screenAudioProducer = producer;
+    patchVoice({ screenAudioAvailable: true, screenAudioEnabled: true, screenAudioSource: source });
+    producer.on('transportclose', () => {
+      if (this.screenAudioProducer !== producer) return;
+      this.screenAudioProducer = null;
+      patchVoice({ screenAudioAvailable: false, screenAudioEnabled: false, screenAudioSource: null });
+    });
+  }
+
+  private stopWindowAudioCapture(): void {
+    const capture = this.screenWindowAudio;
+    const hadSession = Boolean(capture || this.screenWindowAudioToken);
+    this.screenWindowAudio = null;
+    this.screenWindowAudioToken = null;
+    if (capture) {
+      try {
+        capture.stop();
+      } catch {
+        /* уже остановлен */
+      }
+    } else if (hadSession) {
+      void desktop?.stopWindowAudio?.().catch(() => undefined);
+    }
+  }
+
+  // Звук окна пропал (окно закрылось или helper завершился), а показ видео идёт:
+  // убираем только аудиодорожку, не останавливая демонстрацию.
+  private dropScreenAudio(): void {
+    const producer = this.screenAudioProducer;
+    this.screenAudioProducer = null;
+    const capture = this.screenWindowAudio;
+    this.screenWindowAudio = null;
+    this.screenWindowAudioToken = null;
+    if (capture) {
+      try {
+        capture.stop();
+      } catch {
+        /* уже остановлен */
+      }
+    } else {
+      void desktop?.stopWindowAudio?.().catch(() => undefined);
+    }
+    const stream = this.localScreenStream;
+    if (stream) {
+      for (const audioTrack of [...stream.getAudioTracks()]) {
+        stream.removeTrack(audioTrack);
+        try {
+          audioTrack.stop();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    if (producer) {
+      try {
+        producer.close();
+      } catch {
+        /* закрыт */
+      }
+      this.socket?.emit('voice:closeProducer', { producerId: producer.id });
+    }
+    patchVoice({ screenAudioAvailable: false, screenAudioEnabled: false, screenAudioSource: null });
+  }
+
+  // Включение и выключение звука демонстрации экрана без остановки показа.
+  setScreenAudioEnabled(enabled: boolean): void {
+    const producer = this.screenAudioProducer;
+    if (!producer || producer.closed) return;
+    try {
+      if (enabled) producer.resume();
+      else producer.pause();
+    } catch {
+      return;
+    }
+    patchVoice({ screenAudioEnabled: enabled });
+  }
+
+  // Смена качества уже идущей демонстрации: ограничения трека и битрейт отправителя.
+  setScreenQuality(id: ScreenQualityId): void {
+    const preset = screenQualityPreset(id);
+    patchVoice({ screenQuality: preset.id });
+    if (!this.localScreenStream) return;
+    const track =
+      this.screenProducer?.track ?? this.localScreenStream.getVideoTracks()[0] ?? null;
+    if (track) {
+      void track
+        .applyConstraints(screenVideoConstraints(preset))
+        .catch((error) => console.warn('[voice] screen quality constraints failed', error));
+    }
+    const producer = this.screenProducer;
+    if (producer && !producer.closed) {
+      void producer
+        .setRtpEncodingParameters({
+          maxBitrate: preset.maxBitrate,
+          maxFramerate: preset.fps,
+        })
+        .catch((error) => console.warn('[voice] screen quality bitrate failed', error));
+    }
+  }
+
   async stopScreenShare(): Promise<void> {
+    this.stopWindowAudioCapture();
     if (!this.screenProducer && !this.screenAudioProducer) {
       this.localScreenStream?.getTracks().forEach((track) => track.stop());
       this.localScreenStream = null;
       useApp.getState().setLocalScreen(null);
+      patchVoice({ screenAudioAvailable: false, screenAudioEnabled: false, screenAudioSource: null });
       return;
     }
     const producerIds = [this.screenProducer?.id, this.screenAudioProducer?.id].filter(
@@ -896,6 +1212,7 @@ export class VoiceEngine {
     this.localScreenStream?.getTracks().forEach((track) => track.stop());
     this.localScreenStream = null;
     useApp.getState().setLocalScreen(null);
+    patchVoice({ screenAudioAvailable: false, screenAudioEnabled: false, screenAudioSource: null });
     for (const producerId of producerIds) {
       this.socket?.emit('voice:closeProducer', { producerId });
     }
@@ -912,6 +1229,7 @@ export class VoiceEngine {
       connecting: false,
       micReady: false,
       pttActive: false,
+      whisperActive: false,
     });
   }
 
@@ -932,6 +1250,7 @@ export class VoiceEngine {
       connecting: false,
       micReady: false,
       pttActive: false,
+      whisperActive: false,
     });
   }
 
@@ -952,7 +1271,13 @@ export class VoiceEngine {
     this.generation += 1;
     this.socket.emit('voice:leave');
     this.cleanupCall(true);
-    patchVoice({ channelId: null, connecting: false, micReady: false, pttActive: false });
+    patchVoice({
+      channelId: null,
+      connecting: false,
+      micReady: false,
+      pttActive: false,
+      whisperActive: false,
+    });
     toast('info', 'Голосовое соединение восстанавливается');
     await this.join(channelId);
   }
@@ -969,6 +1294,7 @@ export class VoiceEngine {
   }
 
   private cleanupCall(resetScreen: boolean): void {
+    this.stopWindowAudioCapture();
     this.closeMicProducer(false);
     if (this.screenProducer) {
       try {
@@ -1007,6 +1333,8 @@ export class VoiceEngine {
     this.localScreenStream = null;
     this.wantMic = false;
     this.pttActive = false;
+    this.whisperActive = false;
+    this.whisperRequested = false;
     if (resetScreen) {
       useApp.getState().setLocalScreen(null);
       useApp.setState((state) => ({
@@ -1015,9 +1343,20 @@ export class VoiceEngine {
           remoteScreens: {},
           viewerSessionId: null,
           pttActive: false,
+          whisperActive: false,
           localScreen: null,
+          screenAudioAvailable: false,
+          screenAudioEnabled: false,
+          screenAudioSource: null,
         },
       }));
+    } else {
+      patchVoice({
+        whisperActive: false,
+        screenAudioAvailable: false,
+        screenAudioEnabled: false,
+        screenAudioSource: null,
+      });
     }
   }
 
@@ -1040,7 +1379,11 @@ export class VoiceEngine {
       connecting: false,
       micReady: false,
       pttActive: false,
+      whisperActive: false,
       localScreen: null,
+      screenAudioAvailable: false,
+      screenAudioEnabled: false,
+      screenAudioSource: null,
       remoteScreens: {},
       viewerSessionId: null,
     });

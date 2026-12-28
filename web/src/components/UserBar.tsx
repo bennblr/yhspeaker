@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   HeadphoneOff,
   Headphones,
@@ -11,10 +12,13 @@ import {
 } from 'lucide-react';
 import { Avatar } from './Avatar';
 import { LabelBadge } from './LabelBadge';
+import { StatusAvatarBadge } from './StatusBadge';
+import { StatusModal } from './StatusModal';
 import { isSelfMicMuted, useApp } from '../lib/store';
 import { cn } from '../lib/utils';
 import { primaryRole, roleLabel, useIsStaff } from '../lib/roles';
 import { leaveVoice, logout, toggleDeafen, toggleMute, toggleMic } from '../lib/actions';
+import { statusLabel, useActiveStatus } from '../lib/status';
 
 function TipButton({
   label,
@@ -66,6 +70,8 @@ export function UserBar({
   const micMuted = useApp((state) => isSelfMicMuted(state));
   const connection = useApp((state) => state.connection);
   const isStaff = useIsStaff();
+  const [statusOpen, setStatusOpen] = useState(false);
+  const status = useActiveStatus(me?.status);
 
   if (!me) return null;
 
@@ -74,7 +80,14 @@ export function UserBar({
   const roleText = roleLabel(me, roles);
 
   return (
+    <>
     <div className="flex min-w-0 items-center gap-1 border-t border-line bg-[#0d1017] px-2 py-2">
+      <button
+        type="button"
+        onClick={() => setStatusOpen(true)}
+        className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-0.5 py-0.5 text-left transition hover:bg-white/[0.04]"
+        title="Изменить статус"
+      >
       <div className="relative shrink-0">
         <Avatar id={me.id} name={me.displayName} size="sm" speaking={voice.pttActive} />
         <span
@@ -83,6 +96,7 @@ export function UserBar({
             connection === 'online' ? 'bg-ok' : connection === 'connecting' ? 'bg-warn' : 'bg-danger',
           )}
         />
+        <StatusAvatarBadge status={me.status} />
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
@@ -98,16 +112,23 @@ export function UserBar({
             <ShieldCheck className="h-3 w-3 shrink-0 text-ok" />
           )}
         </div>
-        <div className="flex items-center gap-1.5 truncate text-[10px] uppercase tracking-wider text-muted">
-          {primary && me.role === 'member' && (
-            <span
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: primary.color }}
-            />
-          )}
-          {me.serverMuted ? 'микрофон отключён админом' : roleText}
-        </div>
+        {status ? (
+          <div className="flex items-center gap-1 truncate text-[11px] text-slate-300" title={statusLabel(status)}>
+            <span className="truncate">{statusLabel(status)}</span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5 truncate text-[10px] uppercase tracking-wider text-muted">
+            {primary && me.role === 'member' && (
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: primary.color }}
+              />
+            )}
+            {me.serverMuted ? 'микрофон отключён админом' : roleText}
+          </div>
+        )}
       </div>
+      </button>
 
       <div className="flex shrink-0 items-center gap-0">
         <TipButton
@@ -161,5 +182,7 @@ export function UserBar({
         </TipButton>
       </div>
     </div>
+    <StatusModal open={statusOpen} onClose={() => setStatusOpen(false)} />
+    </>
   );
 }

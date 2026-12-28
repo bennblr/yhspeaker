@@ -24,6 +24,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "native/window-audio.cs",
       "server-url.js",
       "launcher.html",
       "launcher.js",

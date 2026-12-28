@@ -17,6 +17,11 @@ import type {
 import { DEFAULT_NOTIFICATION_PREFS } from '@tsds/shared';
 import { loadSettings, saveSettings, MAX_USER_VOLUME, type MicSettings } from './settings';
 import {
+  DEFAULT_SCREEN_QUALITY,
+  type ScreenAudioSource,
+  type ScreenQualityId,
+} from './screenShare';
+import {
   defaultSidebarPrefs,
   loadSidebarPrefs,
   saveSidebarPrefs,
@@ -37,8 +42,16 @@ export interface VoiceState {
   muted: boolean;
   deafened: boolean;
   pttActive: boolean;
+  whisperActive: boolean;
   micReady: boolean;
   localScreen: MediaStream | null;
+  // Звук демонстрации экрана: есть ли аудиодорожка и передаётся ли она сейчас.
+  screenAudioAvailable: boolean;
+  screenAudioEnabled: boolean;
+  // Откуда взят звук показа: системный звук или конкретное окно.
+  screenAudioSource: ScreenAudioSource | null;
+  // Выбранное качество трансляции экрана.
+  screenQuality: ScreenQualityId;
   // Ключи — идентификаторы подключений: у одного аккаунта может быть несколько устройств.
   remoteScreens: Record<string, MediaStream>;
   viewerSessionId: string | null;
@@ -236,8 +249,13 @@ export const useApp = create<AppState>((set, get) => ({
     muted: false,
     deafened: false,
     pttActive: false,
+    whisperActive: false,
     micReady: false,
     localScreen: null,
+    screenAudioAvailable: false,
+    screenAudioEnabled: false,
+    screenAudioSource: null,
+    screenQuality: DEFAULT_SCREEN_QUALITY,
     remoteScreens: {},
     viewerSessionId: null,
   },
@@ -629,8 +647,13 @@ export const useApp = create<AppState>((set, get) => ({
         muted: false,
         deafened: false,
         pttActive: false,
+        whisperActive: false,
         micReady: false,
         localScreen: null,
+        screenAudioAvailable: false,
+        screenAudioEnabled: false,
+        screenAudioSource: null,
+        screenQuality: DEFAULT_SCREEN_QUALITY,
         remoteScreens: {},
         viewerSessionId: null,
       },
@@ -646,7 +669,7 @@ export function isSelfMicMuted(state: Pick<AppState, 'me' | 'voice' | 'settings'
     state.voice.muted ||
     state.voice.deafened ||
     !state.voice.micReady ||
-    (state.settings.mode === 'ptt' && !state.voice.pttActive)
+    (state.settings.mode === 'ptt' && !state.voice.pttActive && !state.voice.whisperActive)
   );
 }
 
