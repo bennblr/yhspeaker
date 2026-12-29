@@ -95,9 +95,11 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
   const channels = useApp((state) => state.channels);
   const groups = useApp((state) => state.broadcastGroups);
   const roles = useApp((state) => state.roles);
+  const serverKind = useApp((state) => state.serverKind);
+  const isWorkServer = serverKind === 'work';
   const [tab, setTab] = useState<Tab>('channels');
   const [name, setName] = useState('');
-  const [type, setType] = useState<ChannelType>('voice');
+  const [type, setType] = useState<ChannelType>(serverKind === 'work' ? 'text' : 'voice');
   const [channelPassword, setChannelPassword] = useState('');
   const [removeChannelPassword, setRemoveChannelPassword] = useState(false);
   const [guestVisible, setGuestVisible] = useState(true);
@@ -146,7 +148,9 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
     if (item.id === 'accounts') return canSeeAccounts;
     if (item.id === 'stats') return canModerate;
     return canInvite;
-  });
+  }).map((item) =>
+    item.id === 'channels' && isWorkServer ? { ...item, label: 'Чаты' } : item,
+  );
 
   const loadAccounts = useCallback(async () => {
     if (!token) return;
@@ -204,7 +208,7 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
     if (!open) {
       setTab('channels');
       setName('');
-      setType('voice');
+      setType(serverKind === 'work' ? 'text' : 'voice');
       setChannelPassword('');
       setRemoveChannelPassword(false);
       setGuestVisible(true);
@@ -219,13 +223,13 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
       setRoleColor(ROLE_COLORS[0]);
       setRolePermissions({ ...NO_PERMISSIONS });
     }
-  }, [open]);
+  }, [open, serverKind]);
 
   if (!me || !hasAnyPermission(me, roles)) return null;
 
   function resetChannelForm(): void {
     setName('');
-    setType('voice');
+    setType(isWorkServer ? 'text' : 'voice');
     setChannelPassword('');
     setRemoveChannelPassword(false);
     setGuestVisible(true);
@@ -278,7 +282,11 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
         done,
       );
     } else {
-      socket.emit('admin:createChannel', { name: value, type, password, ...visibility }, done);
+      socket.emit(
+        'admin:createChannel',
+        { name: value, type: isWorkServer ? 'text' : type, password, ...visibility },
+        done,
+      );
     }
   }
 
@@ -532,7 +540,13 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
               ) : (
                 <Plus className="h-4 w-4 text-accent" />
               )}
-              {editingChannelId ? 'Изменить канал' : 'Новый канал'}
+              {editingChannelId
+                ? isWorkServer
+                  ? 'Изменить чат'
+                  : 'Изменить канал'
+                : isWorkServer
+                  ? 'Новый чат'
+                  : 'Новый канал'}
             </div>
             <div className="space-y-2">
               <div className="flex flex-col gap-2 sm:flex-row">
@@ -543,36 +557,43 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
                   onKeyDown={(event) => {
                     if (event.key === 'Enter') saveChannel();
                   }}
-                  placeholder="Название канала"
+                  placeholder={isWorkServer ? 'Название чата' : 'Название канала'}
                   maxLength={32}
                 />
-                <div
-                  className={cn(
-                    'flex rounded-lg border border-line bg-panel p-1',
-                    editingChannelId && 'opacity-60',
-                  )}
-                >
-                  {(['voice', 'text'] as ChannelType[]).map((value) => (
-                    <button
-                      key={value}
-                      onClick={() => setType(value)}
-                      disabled={Boolean(editingChannelId)}
-                      className={cn(
-                        'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition',
-                        type === value
-                          ? 'bg-panel3 text-slate-100'
-                          : 'text-muted hover:text-slate-200',
-                      )}
-                    >
-                      {value === 'voice' ? (
-                        <Volume2 className="h-3.5 w-3.5" />
-                      ) : (
-                        <Hash className="h-3.5 w-3.5" />
-                      )}
-                      {value === 'voice' ? 'Голосовой' : 'Текстовый'}
-                    </button>
-                  ))}
-                </div>
+                {isWorkServer ? (
+                  <span className="flex h-[42px] items-center justify-center gap-1.5 rounded-lg border border-line bg-panel px-3 text-xs font-medium text-slate-300">
+                    <Hash className="h-3.5 w-3.5" />
+                    Чат
+                  </span>
+                ) : (
+                  <div
+                    className={cn(
+                      'flex rounded-lg border border-line bg-panel p-1',
+                      editingChannelId && 'opacity-60',
+                    )}
+                  >
+                    {(['voice', 'text'] as ChannelType[]).map((value) => (
+                      <button
+                        key={value}
+                        onClick={() => setType(value)}
+                        disabled={Boolean(editingChannelId)}
+                        className={cn(
+                          'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition',
+                          type === value
+                            ? 'bg-panel3 text-slate-100'
+                            : 'text-muted hover:text-slate-200',
+                        )}
+                      >
+                        {value === 'voice' ? (
+                          <Volume2 className="h-3.5 w-3.5" />
+                        ) : (
+                          <Hash className="h-3.5 w-3.5" />
+                        )}
+                        {value === 'voice' ? 'Голосовой' : 'Текстовый'}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <button
                   className="btn-primary h-[42px] px-4"
                   disabled={!name.trim() || channelBusy}
@@ -632,6 +653,12 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
                   </label>
                 )}
               </div>
+              {isWorkServer && (
+                <p className="text-[10px] leading-relaxed text-muted">
+                  В рабочем сервере только чаты: голосовых каналов нет, а конференция
+                  запускается внутри любого чата по кнопке.
+                </p>
+              )}
               {passwordLocked && (
                 <p className="text-[10px] text-muted">
                   Гостевой канал всегда открыт — пароль для него недоступен.
@@ -700,8 +727,13 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
                       )}
                     </div>
                     <div className="text-[10px] uppercase tracking-wider text-muted">
-                      {channel.type === 'voice' ? 'голосовой' : 'текстовый'}
+                      {channel.type === 'voice'
+                        ? 'голосовой'
+                        : isWorkServer
+                          ? 'чат'
+                          : 'текстовый'}
                       {channel.type === 'voice' && ` · ${count} в канале`}
+                      {isWorkServer && channel.type === 'text' && count > 0 && ` · ${count} в конференции`}
                       {' · '}
                       {visibilityText(channel)}
                     </div>
@@ -734,7 +766,11 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
                 </div>
               );
             })}
-            {channels.length === 0 && <Empty text="Каналов пока нет — создайте первый." />}
+            {channels.length === 0 && (
+              <Empty
+                text={isWorkServer ? 'Чатов пока нет — создайте первый.' : 'Каналов пока нет — создайте первый.'}
+              />
+            )}
           </div>
         </div>
       )}

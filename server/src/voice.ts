@@ -220,7 +220,9 @@ export class VoiceManager {
 
   async join(socket: AppSocket, sessionId: string, channelId: string): Promise<AckResult> {
     const channel = this.store.channelById(channelId);
-    if (!channel || channel.type !== 'voice') {
+    const serverKind = channel ? this.store.serverById(channel.serverId)?.kind : undefined;
+    const isWorkConferenceChat = channel?.type === 'text' && serverKind === 'work';
+    if (!channel || (channel.type !== 'voice' && !isWorkConferenceChat)) {
       return { ok: false, error: 'Голосовой канал не найден' };
     }
     const online = this.sessions.get(sessionId);
@@ -281,6 +283,7 @@ export class VoiceManager {
       whispering: false,
       whisperTargetIds: [],
       screenSharing: false,
+      audioSharing: false,
     });
     this.sessions.emitVoiceContext(sessionId);
 
@@ -395,8 +398,10 @@ export class VoiceManager {
         if (online.serverMuted || (online.broadcasting && online.broadcastSilent)) {
           await producer.pause().catch(() => undefined);
         }
-      } else if (kind === 'video') {
+      } else if (source === 'screen' && kind === 'video') {
         this.sessions.update(sessionId, { screenSharing: true });
+      } else if (source === 'screen' && kind === 'audio') {
+        this.sessions.update(sessionId, { audioSharing: true });
       }
 
       producer.on('transportclose', () => {
@@ -445,6 +450,8 @@ export class VoiceManager {
     }
     if (meta?.source === 'screen' && meta.kind === 'video') {
       this.sessions.update(meta.sessionId, { screenSharing: false });
+    } else if (meta?.source === 'screen' && meta.kind === 'audio') {
+      this.sessions.update(meta.sessionId, { audioSharing: false });
     }
   }
 
@@ -703,6 +710,7 @@ export class VoiceManager {
           whispering: false,
           whisperTargetIds: [],
           screenSharing: false,
+          audioSharing: false,
         },
         false,
       );

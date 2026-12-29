@@ -739,6 +739,7 @@ app.use('/api/platform', platformApi);
 const standaloneCreateSchema = z.object({
   serverId: z.string().trim().min(1).max(128),
   name: z.string().trim().min(2).max(48),
+  kind: z.enum(['gaming', 'work']).optional(),
   ownerId: z.string().trim().min(1).max(128),
   ownerName: z.string().trim().max(64).default(''),
   slug: z.string().trim().max(64).optional(),
@@ -790,6 +791,7 @@ internalApi.post('/standalones', (req, res) => {
     tenantId: tenant.id,
     serverId: body.serverId,
     name: body.name,
+    kind: body.kind === 'work' ? 'work' : 'gaming',
     slug,
     domain,
     ownerId: body.ownerId,
@@ -885,6 +887,7 @@ internalApi.get('/global-servers', (req, res) => {
       return {
         id: `${record.tenantId}:${record.serverId}`,
         name: record.name,
+        kind: record.kind,
         domain: record.domain,
         tenantId: record.tenantId,
         tenantName: parent?.name ?? '',
@@ -1060,6 +1063,26 @@ app.get('/download/windows', (_req, res) => {
     return;
   }
   res.download(installer.file, installer.name);
+});
+
+const DESKTOP_UPDATE_FILE = /^(?:latest(?:-[A-Za-z0-9_-]+)?\.yml|[A-Za-z0-9][A-Za-z0-9._-]*\.exe(?:\.blockmap)?)$/;
+
+app.get('/desktop-updates/:file', (req, res) => {
+  const name = req.params.file;
+  if (!DESKTOP_UPDATE_FILE.test(name)) {
+    res.status(404).type('text/plain').send('Файл обновления не найден.');
+    return;
+  }
+  const file = path.join(config.desktopInstallerDir, name);
+  if (!fs.existsSync(file)) {
+    res.status(404).type('text/plain').send('Файл обновления не найден.');
+    return;
+  }
+  res.setHeader(
+    'Cache-Control',
+    name.endsWith('.yml') ? 'no-store' : 'public, max-age=3600',
+  );
+  res.sendFile(file);
 });
 
 app.get('/download/windows-rust', (_req, res) => {

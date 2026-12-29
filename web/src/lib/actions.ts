@@ -288,10 +288,29 @@ export function toggleScreenShare(): void {
   // показываем настройки: качество и звук (выкл / система / выбранное окно).
   const hasNativePicker = Boolean(desktop?.getScreenSources && desktop.selectScreenSource);
   if (!desktop?.isDesktop || hasNativePicker) {
-    openScreenSharePicker();
+    openScreenSharePicker('screen');
     return;
   }
   void voice.startScreenShare();
+}
+
+export function toggleAudioShare(): void {
+  const state = useApp.getState().voice;
+  if (state.audioShareActive) {
+    void voice.stopAudioShare();
+    return;
+  }
+  if (!state.channelId) {
+    toast('error', 'Сначала войдите в голосовой канал');
+    return;
+  }
+  openScreenSharePicker('audio');
+}
+
+export function toggleAudioShareSound(): void {
+  const state = useApp.getState().voice;
+  if (!state.audioShareActive) return;
+  voice.setAudioShareEnabled(!state.audioShareEnabled);
 }
 
 export function setScreenQuality(quality: ScreenQualityId): void {

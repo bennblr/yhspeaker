@@ -1,13 +1,13 @@
 {
   "name": "@tsds/desktop",
-  "version": "1.0.13",
+  "version": "1.0.15",
   "private": true,
   "description": "LA2Speak desktop client for Windows",
   "author": "LA2Speak",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win nsis"
+    "dist": "electron-builder --win nsis --publish never"
   },
   "devDependencies": {
     "electron": "33.4.11",
@@ -39,6 +39,23 @@
     ],
     "extraResources": [
       {
+        "from": "../node_modules",
+        "to": "updater/node_modules",
+        "filter": [
+          "electron-updater/**/*",
+          "argparse/**/*",
+          "debug/**/*",
+          "graceful-fs/**/*",
+          "js-yaml/**/*",
+          "lazy-val/**/*",
+          "lodash.escaperegexp/**/*",
+          "lodash.isequal/**/*",
+          "ms/**/*",
+          "sax/**/*",
+          "tiny-typed-emitter/**/*"
+        ]
+      },
+      {
         "from": "../node_modules/uiohook-napi",
         "to": "ptt/node_modules/uiohook-napi",
         "filter": [
@@ -51,6 +68,12 @@
       {
         "from": "../node_modules/node-gyp-build",
         "to": "ptt/node_modules/node-gyp-build"
+      }
+    ],
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://la2speak.com/desktop-updates/"
       }
     ],
     "win": {
@@ -73,6 +96,7 @@
     }
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "uiohook-napi": "^1.5.5"
   }
 }

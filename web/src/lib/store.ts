@@ -11,6 +11,7 @@ import type {
   OnlineUser,
   NotificationPrefs,
   Role,
+  ServerKind,
   ServerSummary,
   VoiceContext,
 } from '@tsds/shared';
@@ -52,6 +53,11 @@ export interface VoiceState {
   screenAudioSource: ScreenAudioSource | null;
   // Выбранное качество трансляции экрана.
   screenQuality: ScreenQualityId;
+  // Трансляция звука приложения без видео.
+  audioShareActive: boolean;
+  audioShareEnabled: boolean;
+  audioShareLabel: string;
+  audioShareSource: ScreenAudioSource | null;
   // Ключи — идентификаторы подключений: у одного аккаунта может быть несколько устройств.
   remoteScreens: Record<string, MediaStream>;
   viewerSessionId: string | null;
@@ -75,6 +81,7 @@ export interface AppState {
   servers: ServerSummary[];
   serverId: string | null;
   serverName: string | null;
+  serverKind: ServerKind;
   // Голосовой контекст подключения: канал, сервер и права вещания могут
   // относиться к другому серверу, чем открытый сейчас.
   voiceContext: VoiceContext | null;
@@ -221,6 +228,7 @@ export const useApp = create<AppState>((set, get) => ({
   servers: [],
   serverId: null,
   serverName: null,
+  serverKind: 'gaming',
   voiceContext: null,
   connection: 'connecting',
   activeChannelId: lastChannel,
@@ -256,6 +264,10 @@ export const useApp = create<AppState>((set, get) => ({
     screenAudioEnabled: false,
     screenAudioSource: null,
     screenQuality: DEFAULT_SCREEN_QUALITY,
+    audioShareActive: false,
+    audioShareEnabled: false,
+    audioShareLabel: '',
+    audioShareSource: null,
     remoteScreens: {},
     viewerSessionId: null,
   },
@@ -292,6 +304,7 @@ export const useApp = create<AppState>((set, get) => ({
       servers: state.servers ?? [],
       serverId,
       serverName: state.server?.name ?? null,
+      serverKind: state.server?.kind ?? 'gaming',
       voiceContext:
         state.voiceContext !== undefined ? state.voiceContext : previous.voiceContext,
       connection: 'online',
@@ -622,6 +635,7 @@ export const useApp = create<AppState>((set, get) => ({
       servers: [],
       serverId: null,
       serverName: null,
+      serverKind: 'gaming',
       voiceContext: null,
       connection: 'connecting',
       activeChannelId: null,
@@ -654,6 +668,10 @@ export const useApp = create<AppState>((set, get) => ({
         screenAudioEnabled: false,
         screenAudioSource: null,
         screenQuality: DEFAULT_SCREEN_QUALITY,
+        audioShareActive: false,
+        audioShareEnabled: false,
+        audioShareLabel: '',
+        audioShareSource: null,
         remoteScreens: {},
         viewerSessionId: null,
       },

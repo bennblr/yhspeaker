@@ -1,3 +1,4 @@
+import type { ServerKind } from '@tsds/shared';
 import { config } from './config.js';
 
 export interface PlatformStandalone {
@@ -5,6 +6,7 @@ export interface PlatformStandalone {
   tenantId: string;
   serverId: string;
   name: string;
+  kind?: ServerKind;
   slug: string;
   domain: string;
   ownerId: string;
@@ -21,6 +23,7 @@ export interface PlatformCreateResult {
 export interface PlatformGlobalServer {
   id: string;
   name: string;
+  kind?: ServerKind;
   domain: string;
   tenantId: string;
   tenantName: string;
@@ -191,6 +194,7 @@ export class PlatformClient {
   async create(input: {
     serverId: string;
     name: string;
+    kind: ServerKind;
     ownerId: string;
     ownerName: string;
     slug?: string;

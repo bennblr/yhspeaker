@@ -195,6 +195,7 @@ export function App() {
   const broadcastGroups = useApp((state) => state.broadcastGroups);
   const voiceContext = useApp((state) => state.voiceContext);
   const serverId = useApp((state) => state.serverId);
+  const serverKind = useApp((state) => state.serverKind);
   const workspaceName = useApp((state) => state.serverName);
   const canManageChannels = hasPermission(me, roles, 'channels');
   const canBroadcast = voiceContext?.serverId
@@ -368,9 +369,12 @@ export function App() {
         if (!channelId) return;
         rejoinChannelRef.current = null;
         if (!socket.connected || useApp.getState().voice.channelId) return;
-        const channel = useApp
-          .getState()
-          .channels.find((item) => item.id === channelId && item.type === 'voice');
+        const state = useApp.getState();
+        const channel = state.channels.find(
+          (item) =>
+            item.id === channelId &&
+            (item.type === 'voice' || (item.type === 'text' && state.serverKind === 'work')),
+        );
         if (channel) void voice.join(channelId);
       });
     });
@@ -1342,7 +1346,9 @@ export function App() {
               <p className="mt-1 text-xs text-muted">
                 {channels.length === 0
                   ? canManageChannels
-                    ? 'Создайте голосовой или текстовый канал в панели управления.'
+                    ? serverKind === 'work'
+                      ? 'Создайте чат в панели управления.'
+                      : 'Создайте голосовой или текстовый канал в панели управления.'
                     : 'Администратор скоро создаст первый канал.'
                   : 'Выберите канал в списке слева и введите пароль, чтобы открыть его.'}
               </p>

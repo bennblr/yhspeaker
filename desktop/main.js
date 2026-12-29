@@ -20,6 +20,26 @@ const { spawn } = require('node:child_process');
 const { URL } = require('node:url');
 const { DEFAULT_SERVER_DOMAIN, normalizeServerUrl } = require('./server-url');
 
+function loadAutoUpdater() {
+  try {
+    return require('electron-updater').autoUpdater;
+  } catch {
+    try {
+      return require(path.join(
+        process.resourcesPath,
+        'updater',
+        'node_modules',
+        'electron-updater',
+      )).autoUpdater;
+    } catch (error) {
+      console.error('[desktop] electron-updater unavailable', error);
+      return null;
+    }
+  }
+}
+
+const autoUpdater = loadAutoUpdater();
+
 // Без явного имени папка данных установленного клиента совпадает с dev-сборками,
 // и сохранённый там http://127.0.0.1:4000 попадает в релиз.
 if (app.isPackaged) app.setName('LA2Speak');
@@ -43,6 +63,12 @@ let whisperMode = 'ptt';
 let whisperHeld = false;
 let quitting = false;
 let tray = null;
+let updaterStarted = false;
+let manualUpdateCheck = false;
+let updatePromptShowing = false;
+let updatePromptedVersion = null;
+let updateDownloadedVersion = null;
+let updateCheckTimer = null;
 // Режим клавиши микрофона: voice — не используется, ptt — удержание, toggle — вкл/выкл.
 let micMode = 'voice';
 let micKeyHeld = false;
@@ -861,6 +887,135 @@ function showMainWindow() {
   openStart();
 }
 
+function updateParentWindow() {
+  return (
+    BrowserWindow.getFocusedWindow() ||
+    (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null) ||
+    (launcherWindow && !launcherWindow.isDestroyed() ? launcherWindow : null)
+  );
+}
+
+async function showUpdateDialog(options) {
+  const parent = updateParentWindow();
+  return parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options);
+}
+
+function updateErrorMessage(error) {
+  if (error instanceof Error && error.message) return error.message;
+  if (typeof error === 'string' && error.trim()) return error.trim();
+  return 'Не удалось подключиться к серверу обновлений';
+}
+
+function reportUpdateError(error, manual) {
+  console.error('[desktop] update error', error);
+  if (!manual) return;
+  void showUpdateDialog({
+    type: 'error',
+    title: 'Обновление LA2Speak',
+    message: 'Не удалось проверить обновления',
+    detail: updateErrorMessage(error),
+    buttons: ['ОК'],
+  });
+}
+
+async function promptInstallUpdate(info, force = false) {
+  if (!autoUpdater) return;
+  const version = info && info.version ? String(info.version) : '';
+  if (!version) return;
+  updateDownloadedVersion = version;
+  if (updatePromptShowing) return;
+  if (!force && updatePromptedVersion === version) return;
+  updatePromptedVersion = version;
+  updatePromptShowing = true;
+  try {
+    const { response } = await showUpdateDialog({
+      type: 'info',
+      title: 'Обновление LA2Speak',
+      message: `Доступна версия ${version}`,
+      detail:
+        'Обновление уже загружено. Перезапустите приложение, чтобы установить его.\n' +
+        'Если выбрать «Позже», оно установится при следующем выходе из приложения.',
+      buttons: ['Перезапустить и обновить', 'Позже'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (response === 0) {
+      setImmediate(() => autoUpdater.quitAndInstall(true, true));
+    }
+  } catch (error) {
+    console.error('[desktop] update prompt failed', error);
+  } finally {
+    updatePromptShowing = false;
+  }
+}
+
+function configureAutoUpdater() {
+  if (updaterStarted || !app.isPackaged || !autoUpdater) return;
+  updaterStarted = true;
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('error', (error) => {
+    const manual = manualUpdateCheck;
+    manualUpdateCheck = false;
+    reportUpdateError(error, manual);
+  });
+  autoUpdater.on('update-not-available', () => {
+    const manual = manualUpdateCheck;
+    manualUpdateCheck = false;
+    if (!manual) return;
+    void showUpdateDialog({
+      type: 'info',
+      title: 'Обновление LA2Speak',
+      message: 'Установлена последняя версия',
+      detail: `Сейчас используется LA2Speak ${app.getVersion()}.`,
+      buttons: ['ОК'],
+    });
+  });
+  autoUpdater.on('update-available', (info) => {
+    console.log(`[desktop] update available: ${info?.version ?? 'unknown'}`);
+  });
+  autoUpdater.on('update-downloaded', (info) => {
+    manualUpdateCheck = false;
+    void promptInstallUpdate(info);
+  });
+
+  setTimeout(() => checkForUpdates(false), 12000);
+  updateCheckTimer = setInterval(() => checkForUpdates(false), 4 * 60 * 60 * 1000);
+}
+
+function checkForUpdates(manual = false) {
+  if (!app.isPackaged) {
+    if (manual) {
+      void showUpdateDialog({
+        type: 'info',
+        title: 'Обновление LA2Speak',
+        message: 'Автообновление недоступно в режиме разработки',
+        detail: 'Установите собранное приложение LA2Speak, чтобы проверять обновления.',
+        buttons: ['ОК'],
+      });
+    }
+    return;
+  }
+  if (!autoUpdater) {
+    if (manual) reportUpdateError(new Error('Модуль обновлений не установлен'), true);
+    return;
+  }
+  configureAutoUpdater();
+  if (updatePromptShowing) return;
+  if (updateDownloadedVersion) {
+    void promptInstallUpdate({ version: updateDownloadedVersion }, true);
+    return;
+  }
+  manualUpdateCheck = manual;
+  autoUpdater.checkForUpdates().catch((error) => {
+    const wasManual = manualUpdateCheck;
+    manualUpdateCheck = false;
+    reportUpdateError(error, wasManual);
+  });
+}
+
 function buildTrayMenu() {
   if (!tray) return;
   tray.setContextMenu(
@@ -1559,6 +1714,11 @@ function buildMenu() {
       label: 'Справка',
       submenu: [
         {
+          label: 'Проверить обновления…',
+          click: () => checkForUpdates(true),
+        },
+        { type: 'separator' },
+        {
           label: 'О программе LA2Speak',
           click: () => {
             void dialog.showMessageBox({
@@ -1660,6 +1820,7 @@ if (!singleInstance) {
 
     openStart();
     createTray();
+    configureAutoUpdater();
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
@@ -1674,6 +1835,10 @@ if (!singleInstance) {
 
   app.on('before-quit', () => {
     quitting = true;
+    if (updateCheckTimer) {
+      clearInterval(updateCheckTimer);
+      updateCheckTimer = null;
+    }
     stopWindowAudio(false);
     destroyOverlay();
     if (hook) {

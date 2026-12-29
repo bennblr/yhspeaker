@@ -36,6 +36,8 @@ import {
   setBroadcastSound,
   setScreenQuality,
   stopBroadcast,
+  toggleAudioShare,
+  toggleAudioShareSound,
   toggleBroadcastAll,
   toggleBroadcastGroup,
   toggleScreenAudio,
@@ -223,6 +225,11 @@ function ParticipantTile({
             <MonitorUp className="h-3.5 w-3.5 text-accent" />
           </span>
         )}
+        {user.audioSharing && (
+          <span title="Транслирует звук приложения">
+            <Volume2 className="h-3.5 w-3.5 text-accent" />
+          </span>
+        )}
         {speaking && <span className="text-[10px] font-medium text-ok">говорит</span>}
         {!isSelf && (
           <>
@@ -350,7 +357,13 @@ export function BroadcastBanner() {
   );
 }
 
-export function VoiceStage({ channel }: { channel: Channel }) {
+export function VoiceStage({
+  channel,
+  conference = false,
+}: {
+  channel: Channel;
+  conference?: boolean;
+}) {
   const users = useApp((state) => state.users);
   const me = useApp((state) => state.me);
   const speaking = useApp((state) => state.speaking);
@@ -391,6 +404,66 @@ export function VoiceStage({ channel }: { channel: Channel }) {
 
   return (
     <div className="flex flex-col gap-4 p-4 sm:p-5">
+      {voice.audioShareActive && (
+        <div className="space-y-2">
+          <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.16em] text-muted">
+            <Volume2 className="h-3.5 w-3.5" />
+            Звуковая трансляция
+          </div>
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-accent/30 bg-accent/[0.06] px-3 py-2.5">
+            <span
+              className={cn(
+                'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+                voice.audioShareEnabled ? 'bg-accent/15 text-accent' : 'bg-danger/10 text-danger',
+              )}
+            >
+              {voice.audioShareEnabled ? (
+                <Volume2 className="h-4 w-4" />
+              ) : (
+                <VolumeX className="h-4 w-4" />
+              )}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-semibold text-slate-100">
+                {voice.audioShareLabel || 'Звук приложения'}
+              </div>
+              <div className="text-[10px] text-muted">
+                {voice.audioShareSource === 'window'
+                  ? 'Звук выбранного приложения'
+                  : 'Системный звук'}{' '}
+                · {voice.audioShareEnabled ? 'передаётся' : 'выключен'}
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-pressed={voice.audioShareEnabled}
+              className={cn(
+                'btn-ghost h-8 px-2.5 text-xs',
+                voice.audioShareEnabled
+                  ? 'border-ok/40 bg-ok/10 text-ok'
+                  : 'border-danger/40 bg-danger/10 text-danger',
+              )}
+              onClick={toggleAudioShareSound}
+              title={
+                voice.audioShareEnabled
+                  ? 'Выключить передачу звука, не останавливая трансляцию'
+                  : 'Включить передачу звука'
+              }
+            >
+              {voice.audioShareEnabled ? (
+                <Volume2 className="h-3.5 w-3.5" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5" />
+              )}
+              {voice.audioShareEnabled ? 'Звук вкл' : 'Звук выкл'}
+            </button>
+            <button className="btn-ghost h-8 px-2.5 text-xs" onClick={toggleAudioShare}>
+              Остановить
+            </button>
+          </div>
+        </div>
+      )}
+
       {screenCards.length > 0 && (
         <div className="space-y-2">
           <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.16em] text-muted">
@@ -469,8 +542,10 @@ export function VoiceStage({ channel }: { channel: Channel }) {
             <h2 className="text-xl font-bold text-white">{channel.name}</h2>
             <p className="mt-1 text-sm text-muted">
               {channelUsers.length === 0
-                ? 'В канале пока никого нет'
-                : `Сейчас в канале: ${channelUsers.length}`}
+                ? conference
+                  ? 'В конференции пока никого нет'
+                  : 'В канале пока никого нет'
+                : `${conference ? 'Сейчас в конференции' : 'Сейчас в канале'}: ${channelUsers.length}`}
             </p>
           </div>
           {channelUsers.length > 0 && (
@@ -492,7 +567,7 @@ export function VoiceStage({ channel }: { channel: Channel }) {
             onClick={() => void joinVoice(channel.id)}
           >
             <Volume2 className="h-4 w-4" />
-            Присоединиться к каналу
+            {conference ? 'Присоединиться к конференции' : 'Присоединиться к каналу'}
           </button>
           <p className="relative max-w-sm text-[11px] leading-relaxed text-muted">
             При первом подключении браузер попросит доступ к микрофону. Вы сможете войти и без
@@ -502,7 +577,9 @@ export function VoiceStage({ channel }: { channel: Channel }) {
       ) : connecting ? (
         <div className="flex min-h-[320px] flex-col items-center justify-center gap-3 rounded-2xl border border-line bg-panel2">
           <Loader2 className="h-7 w-7 animate-spin text-accent" />
-          <p className="text-sm text-slate-300">Подключаемся к каналу…</p>
+          <p className="text-sm text-slate-300">
+            {conference ? 'Подключаемся к конференции…' : 'Подключаемся к каналу…'}
+          </p>
           <p className="text-[11px] text-muted">Создаём WebRTC-соединение</p>
         </div>
       ) : (
@@ -510,11 +587,33 @@ export function VoiceStage({ channel }: { channel: Channel }) {
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-2 rounded-full border border-ok/25 bg-ok/[0.07] px-3 py-1.5 text-xs font-medium text-ok">
               <span className="h-1.5 w-1.5 rounded-full bg-ok" />
-              Подключено к «{channel.name}»
+              {conference
+                ? `Конференция в «${channel.name}»`
+                : `Подключено к «${channel.name}»`}
             </div>
             <button className="btn-ghost h-8 px-3 text-xs" onClick={toggleScreenShare}>
               <MonitorUp className="h-3.5 w-3.5" />
               {voice.localScreen ? 'Остановить показ' : 'Показать экран'}
+            </button>
+            <button
+              type="button"
+              className={cn(
+                'btn-ghost h-8 px-3 text-xs',
+                voice.audioShareActive && 'border-accent/50 bg-accent/10 text-accent',
+              )}
+              onClick={toggleAudioShare}
+              title={
+                voice.audioShareActive
+                  ? 'Остановить трансляцию звука приложения'
+                  : 'Транслировать звук выбранного приложения без изображения'
+              }
+            >
+              {voice.audioShareActive ? (
+                <VolumeX className="h-3.5 w-3.5" />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5" />
+              )}
+              {voice.audioShareActive ? 'Остановить звук' : 'Трансляция звука'}
             </button>
             <button
               type="button"
@@ -636,7 +735,9 @@ export function VoiceStage({ channel }: { channel: Channel }) {
             {channelUsers.length === 0 && (
               <div className="col-span-full flex min-h-[180px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-line text-muted">
                 <UserX className="h-6 w-6" />
-                <p className="text-xs">Вы одни в канале</p>
+                <p className="text-xs">
+                  {conference ? 'Вы одни в конференции' : 'Вы одни в канале'}
+                </p>
               </div>
             )}
           </div>
@@ -646,7 +747,9 @@ export function VoiceStage({ channel }: { channel: Channel }) {
       {connected && (
         <p className="flex items-center gap-1.5 text-[10px] text-muted">
           <X className="h-3 w-3" />
-          Выход из канала доступен кнопкой «Отключиться» — вы останетесь на сервере и в чате.
+          {conference
+            ? 'Выход из конференции доступен кнопкой «Отключиться» — вы останетесь в чате.'
+            : 'Выход из канала доступен кнопкой «Отключиться» — вы останетесь на сервере и в чате.'}
         </p>
       )}
     </div>

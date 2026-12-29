@@ -75,6 +75,8 @@ export class VoiceEngine {
   private screenAudioProducer: MT.Producer | null = null;
   private screenWindowAudio: WindowAudioCapture | null = null;
   private screenWindowAudioToken: object | null = null;
+  private audioShareWindowAudio: WindowAudioCapture | null = null;
+  private audioShareWindowAudioToken: object | null = null;
   private micStream: MediaStream | null = null;
   private rawMic: MediaStream | null = null;
   private audioCtx: AudioContext | null = null;
@@ -83,6 +85,7 @@ export class VoiceEngine {
   private suppressor: NoiseSuppressorNode | null = null;
   private playbackCtx: AudioContext | null = null;
   private localScreenStream: MediaStream | null = null;
+  private localAudioShareStream: MediaStream | null = null;
   private readonly consumers = new Map<string, ConsumerEntry>();
   private readonly audioElements = new Map<string, HTMLAudioElement>();
   private readonly playbackNodes = new Map<
@@ -157,6 +160,10 @@ export class VoiceEngine {
       pttActive: false,
       whisperActive: false,
       localScreen: null,
+      audioShareActive: false,
+      audioShareEnabled: false,
+      audioShareLabel: '',
+      audioShareSource: null,
       remoteScreens: {},
       viewerSessionId: null,
     });
@@ -948,6 +955,7 @@ export class VoiceEngine {
       return;
     }
     if (this.screenProducer) return;
+    if (this.hasAudioShare()) await this.stopAudioShare();
 
     const state = useApp.getState().voice;
     const quality = screenQualityPreset(options?.quality ?? state.screenQuality);
@@ -985,6 +993,10 @@ export class VoiceEngine {
         screenAudioAvailable: false,
         screenAudioEnabled: false,
         screenAudioSource: null,
+        audioShareActive: false,
+        audioShareEnabled: false,
+        audioShareLabel: '',
+        audioShareSource: null,
         screenQuality: quality.id,
       });
 
@@ -1218,6 +1230,228 @@ export class VoiceEngine {
     }
   }
 
+  private hasAudioShare(): boolean {
+    return Boolean(
+      this.localAudioShareStream ||
+        this.audioShareWindowAudio ||
+        this.audioShareWindowAudioToken ||
+        useApp.getState().voice.audioShareActive,
+    );
+  }
+
+  // Трансляция звука выбранного приложения или системы без изображения.
+  async startAudioShare(options: {
+    sourceId?: string;
+    sourceKind?: 'window' | 'screen';
+    label?: string;
+  }): Promise<boolean> {
+    if (!this.sendTransport || !this.currentChannelId) {
+      toast('error', 'Сначала войдите в голосовой канал');
+      return false;
+    }
+    if (this.screenProducer) await this.stopScreenShare();
+    if (this.hasAudioShare()) await this.stopAudioShare();
+
+    const isDesktop = Boolean(desktop?.isDesktop);
+    const wantsWindow = options.sourceKind === 'window';
+    const source: ScreenAudioSource = wantsWindow ? 'window' : 'system';
+    const label =
+      options.label?.trim() ||
+      (source === 'window' ? 'Звук приложения' : 'Системный звук');
+    let stream: MediaStream | null = null;
+    let capture: WindowAudioCapture | null = null;
+    let token: object | null = null;
+
+    try {
+      if (wantsWindow && isDesktop) {
+        if (!desktop?.startWindowAudio || !options.sourceId) {
+          throw new Error(
+            'Обновите приложение LA2Speak до версии 1.0.14, чтобы транслировать звук приложения',
+          );
+        }
+        token = {};
+        this.audioShareWindowAudioToken = token;
+        capture = await captureWindowAudio(options.sourceId, (error) => {
+          if (this.audioShareWindowAudioToken !== token) return;
+          if (error) console.warn('[voice] audio share capture ended', error);
+          this.releaseAudioShare(true, true);
+        });
+        if (this.audioShareWindowAudioToken !== token) {
+          capture.stop();
+          return false;
+        }
+        this.audioShareWindowAudio = capture;
+        stream = new MediaStream([capture.track]);
+      } else {
+        if (isDesktop) {
+          if (desktop?.platform !== 'win32') {
+            throw new Error('Трансляция звука доступна в приложении LA2Speak для Windows');
+          }
+          if (!options.sourceId || !desktop.selectScreenSource) {
+            throw new Error('Выберите экран для системного звука');
+          }
+          const selected = await desktop.selectScreenSource(options.sourceId, {
+            audio: 'system',
+          });
+          if (!selected) throw new Error('Не удалось выбрать источник звука');
+        }
+        const displayOptions: DisplayMediaStreamOptions = {
+          video: isDesktop ? screenVideoConstraints(screenQualityPreset('sd')) : true,
+          audio: true,
+        };
+        if (!isDesktop) {
+          Object.assign(displayOptions, {
+            systemAudio: 'include',
+            windowAudio: 'window',
+          });
+        }
+        const display = await navigator.mediaDevices.getDisplayMedia(displayOptions);
+        const audioTrack = display.getAudioTracks()[0];
+        for (const videoTrack of display.getVideoTracks()) {
+          display.removeTrack(videoTrack);
+          videoTrack.stop();
+        }
+        if (!audioTrack) {
+          display.getTracks().forEach((track) => track.stop());
+          throw new Error('В выбранном источнике нет звука');
+        }
+        stream = display;
+      }
+
+      const track = stream.getAudioTracks()[0];
+      if (!track || !this.sendTransport || !this.currentChannelId) {
+        stream.getTracks().forEach((item) => item.stop());
+        throw new Error('Не удалось получить звук выбранного приложения');
+      }
+      const producer = await this.sendTransport.produce({
+        track,
+        encodings: [{ maxBitrate: 128_000 }],
+        codecOptions: { opusStereo: true, opusDtx: false },
+        appData: { source: 'screen' },
+      });
+      if (!this.sendTransport || !this.currentChannelId) {
+        try {
+          producer.close();
+        } catch {
+          /* closed */
+        }
+        stream.getTracks().forEach((item) => item.stop());
+        throw new Error('Голосовое соединение закрыто');
+      }
+      this.screenAudioProducer = producer;
+      this.localAudioShareStream = stream;
+      patchVoice({
+        audioShareActive: true,
+        audioShareEnabled: true,
+        audioShareLabel: label,
+        audioShareSource: source,
+      });
+      producer.on('transportclose', () => {
+        if (this.screenAudioProducer !== producer) return;
+        this.releaseAudioShare(false);
+      });
+      track.onended = () => {
+        if (this.screenAudioProducer !== producer) return;
+        this.releaseAudioShare(false);
+      };
+      return true;
+    } catch (error) {
+      if (capture) {
+        try {
+          capture.stop();
+        } catch {
+          /* already stopped */
+        }
+      }
+      if (token && this.audioShareWindowAudioToken === token) {
+        this.audioShareWindowAudioToken = null;
+        if (!capture) void desktop?.stopWindowAudio?.().catch(() => undefined);
+      }
+      this.audioShareWindowAudio = null;
+      stream?.getTracks().forEach((item) => {
+        try {
+          item.stop();
+        } catch {
+          /* ignore */
+        }
+      });
+      const name = error instanceof DOMException ? error.name : '';
+      if (name !== 'NotAllowedError' && name !== 'AbortError') {
+        console.error('[voice] audio share failed', error);
+        toast(
+          'error',
+          error instanceof Error ? error.message : 'Не удалось начать трансляцию звука',
+        );
+      }
+      return false;
+    }
+  }
+
+  private releaseAudioShare(emitClose: boolean, notify = false): void {
+    if (!this.hasAudioShare()) return;
+    const producer = this.screenAudioProducer;
+    const producerId = producer?.id;
+    const capture = this.audioShareWindowAudio;
+    const hadToken = Boolean(this.audioShareWindowAudioToken);
+    const stream = this.localAudioShareStream;
+    this.screenAudioProducer = null;
+    this.audioShareWindowAudio = null;
+    this.audioShareWindowAudioToken = null;
+    this.localAudioShareStream = null;
+    if (capture) {
+      try {
+        capture.stop();
+      } catch {
+        /* already stopped */
+      }
+    } else if (hadToken) {
+      void desktop?.stopWindowAudio?.().catch(() => undefined);
+    }
+    if (stream) {
+      stream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          /* already stopped */
+        }
+      });
+    }
+    if (producer) {
+      try {
+        producer.close();
+      } catch {
+        /* already closed */
+      }
+    }
+    if (emitClose && producerId) {
+      this.socket?.emit('voice:closeProducer', { producerId });
+    }
+    patchVoice({
+      audioShareActive: false,
+      audioShareEnabled: false,
+      audioShareLabel: '',
+      audioShareSource: null,
+    });
+    if (notify) toast('info', 'Трансляция звука приложения остановлена');
+  }
+
+  async stopAudioShare(): Promise<void> {
+    this.releaseAudioShare(true);
+  }
+
+  setAudioShareEnabled(enabled: boolean): void {
+    if (!useApp.getState().voice.audioShareActive) return;
+    const producer = this.screenAudioProducer;
+    if (!producer || producer.closed) return;
+    try {
+      if (enabled) producer.resume();
+      else producer.pause();
+    } catch {
+      return;
+    }
+    patchVoice({ audioShareEnabled: enabled });
+  }
+
   leave(): void {
     const wasInChannel = Boolean(this.currentChannelId);
     this.generation += 1;
@@ -1294,6 +1528,7 @@ export class VoiceEngine {
   }
 
   private cleanupCall(resetScreen: boolean): void {
+    this.releaseAudioShare(false);
     this.stopWindowAudioCapture();
     this.closeMicProducer(false);
     if (this.screenProducer) {
@@ -1348,6 +1583,10 @@ export class VoiceEngine {
           screenAudioAvailable: false,
           screenAudioEnabled: false,
           screenAudioSource: null,
+          audioShareActive: false,
+          audioShareEnabled: false,
+          audioShareLabel: '',
+          audioShareSource: null,
         },
       }));
     } else {
@@ -1356,6 +1595,10 @@ export class VoiceEngine {
         screenAudioAvailable: false,
         screenAudioEnabled: false,
         screenAudioSource: null,
+        audioShareActive: false,
+        audioShareEnabled: false,
+        audioShareLabel: '',
+        audioShareSource: null,
       });
     }
   }
@@ -1384,6 +1627,10 @@ export class VoiceEngine {
       screenAudioAvailable: false,
       screenAudioEnabled: false,
       screenAudioSource: null,
+      audioShareActive: false,
+      audioShareEnabled: false,
+      audioShareLabel: '',
+      audioShareSource: null,
       remoteScreens: {},
       viewerSessionId: null,
     });

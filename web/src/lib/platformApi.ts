@@ -1,4 +1,4 @@
-import type { OnlineStatsSummary } from '@tsds/shared';
+import type { OnlineStatsSummary, ServerKind } from '@tsds/shared';
 
 export type PlatformStatus = 'starting' | 'running' | 'stopped' | 'error';
 
@@ -89,6 +89,7 @@ export interface PlatformStandalone {
   tenantId: string;
   serverId: string;
   name: string;
+  kind?: ServerKind;
   slug: string;
   domain: string;
   ownerId: string;

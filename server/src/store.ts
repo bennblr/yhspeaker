@@ -7,6 +7,7 @@ import type {
   BroadcastGroup,
   Channel,
   ChannelType,
+  ServerKind,
   ChatMessage,
   DirectMessage,
   DmConversation,
@@ -46,6 +47,7 @@ export interface StoredUser {
 export interface StoredServer {
   id: string;
   name: string;
+  kind: ServerKind;
   ownerId: string;
   inviteCode: string;
   createdAt: number;
@@ -140,18 +142,32 @@ function inviteCode(): string {
   return crypto.randomBytes(4).toString('hex');
 }
 
-function serverSeedChannels(serverId: string): StoredChannel[] {
+function serverSeedChannels(serverId: string, kind: ServerKind = 'gaming'): StoredChannel[] {
   const now = Date.now();
+  if (kind === 'work') {
+    return [
+      {
+        id: crypto.randomUUID(),
+        serverId,
+        name: 'Общий',
+        type: 'text',
+        visibleRoles: [...BASE_ROLES],
+        visibleRoleIds: [],
+        createdAt: now,
+      },
+    ];
+  }
   return [
     { id: crypto.randomUUID(), serverId, name: 'Общий', type: 'voice', visibleRoles: [...BASE_ROLES], visibleRoleIds: [], createdAt: now },
     { id: crypto.randomUUID(), serverId, name: 'Общий чат', type: 'text', visibleRoles: [...BASE_ROLES], visibleRoleIds: [], createdAt: now },
   ];
 }
 
-function makeServer(name: string, ownerId: string): StoredServer {
+function makeServer(name: string, ownerId: string, kind: ServerKind = 'gaming'): StoredServer {
   return {
     id: crypto.randomUUID(),
     name: name.trim().slice(0, 40) || 'Новый сервер',
+    kind: kind === 'work' ? 'work' : 'gaming',
     ownerId,
     inviteCode: inviteCode(),
     createdAt: Date.now(),
@@ -331,6 +347,7 @@ export class Store {
 
     for (const server of this.data.servers) {
       server.name = server.name?.trim() || this.defaultServerName;
+      server.kind = server.kind === 'work' ? 'work' : 'gaming';
       if (!server.inviteCode) server.inviteCode = inviteCode();
       if (typeof server.domain === 'string' && server.domain.trim()) {
         server.domain = normalizeDomain(server.domain);
@@ -499,8 +516,8 @@ export class Store {
     return server;
   }
 
-  createServer(name: string, ownerId: string): StoredServer {
-    const server = makeServer(name, ownerId);
+  createServer(name: string, ownerId: string, kind: ServerKind = 'gaming'): StoredServer {
+    const server = makeServer(name, ownerId, kind);
     this.data.servers.push(server);
     this.data.memberships[server.id] = {};
     if (ownerId) {
@@ -511,7 +528,7 @@ export class Store {
     for (const user of this.data.users) {
       if (user.platformAdmin) this.addMembership(server.id, user.id, 'admin');
     }
-    this.data.channels.push(...serverSeedChannels(server.id));
+    this.data.channels.push(...serverSeedChannels(server.id, server.kind));
     this.saveNow();
     return server;
   }

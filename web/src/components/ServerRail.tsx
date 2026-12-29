@@ -1,6 +1,16 @@
 import { useMemo, useState } from 'react';
-import { Check, Copy, ExternalLink, Globe2, LogIn, Plus, Server as ServerIcon } from 'lucide-react';
-import type { ServerSummary } from '@tsds/shared';
+import {
+  Briefcase,
+  Check,
+  Copy,
+  ExternalLink,
+  Gamepad2,
+  Globe2,
+  LogIn,
+  Plus,
+  Server as ServerIcon,
+} from 'lucide-react';
+import type { ServerKind, ServerSummary } from '@tsds/shared';
 import { Modal } from './Modal';
 import { useApp } from '../lib/store';
 import { getSocket } from '../lib/socket';
@@ -26,6 +36,7 @@ export function ServerRail() {
   const [createOpen, setCreateOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
   const [name, setName] = useState('');
+  const [kind, setKind] = useState<ServerKind>('gaming');
   const [slug, setSlug] = useState('');
   const [created, setCreated] = useState<CreatedStandalone | null>(null);
   const [code, setCode] = useState('');
@@ -80,6 +91,7 @@ export function ServerRail() {
 
   function openCreate(): void {
     setName('');
+    setKind('gaming');
     setSlug('');
     setCreateOpen(true);
   }
@@ -111,6 +123,7 @@ export function ServerRail() {
       'server:create',
       {
         name: label,
+        kind,
         standalone: standaloneEnabled,
         slug: standaloneEnabled ? slug : undefined,
       },
@@ -197,7 +210,7 @@ export function ServerRail() {
                 key={server.id}
                 type="button"
                 onClick={() => openServer(server)}
-                title={`${server.name}${server.tenantName ? ` · ${server.tenantName}` : ''}${server.domain ? ` · ${server.domain}` : ''} · участников: ${server.memberCount}${server.external ? ' · открыть в новой вкладке' : ''}`}
+                title={`${server.name}${server.kind === 'work' ? ' · рабочий сервер' : ' · игровой сервер'}${server.tenantName ? ` · ${server.tenantName}` : ''}${server.domain ? ` · ${server.domain}` : ''} · участников: ${server.memberCount}${server.external ? ' · открыть в новой вкладке' : ''}`}
                 className={cn(
                   'relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-xs font-bold uppercase transition',
                   active
@@ -212,6 +225,11 @@ export function ServerRail() {
                   )}
                 />
                 {initials(server.name)}
+                {server.kind === 'work' && (
+                  <span className="absolute -bottom-0.5 -right-0.5 grid h-4 w-4 place-items-center rounded-full border border-bg bg-panel3 text-slate-200">
+                    <Briefcase className="h-2.5 w-2.5" />
+                  </span>
+                )}
                 {server.standalone && server.domain && (
                   <span className="absolute -right-0.5 -top-0.5 grid h-4 w-4 place-items-center rounded-full border border-bg bg-panel3 text-accent">
                     <Globe2 className="h-2.5 w-2.5" />
@@ -294,7 +312,51 @@ export function ServerRail() {
           </div>
         }
       >
-        <label className="block text-xs font-medium text-muted" htmlFor="server-name">
+        <div className="mt-3">
+          <span className="block text-xs font-medium text-muted">Тип сервера</span>
+          <div className="mt-1.5 grid grid-cols-2 gap-2">
+            {(
+              [
+                {
+                  id: 'gaming',
+                  label: 'Игровой',
+                  description: 'Голосовые и текстовые каналы, трансляции и эфир',
+                  icon: Gamepad2,
+                },
+                {
+                  id: 'work',
+                  label: 'Рабочий',
+                  description: 'Чаты и конференции внутри них, без голосовых каналов',
+                  icon: Briefcase,
+                },
+              ] as const
+            ).map((option) => {
+              const Icon = option.icon;
+              const active = kind === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setKind(option.id)}
+                  className={cn(
+                    'flex flex-col items-start gap-1.5 rounded-lg border p-3 text-left transition',
+                    active
+                      ? 'border-accent/60 bg-accent/[0.08]'
+                      : 'border-line bg-panel hover:border-line/80 hover:bg-panel3',
+                  )}
+                >
+                  <span className="flex items-center gap-2 text-xs font-semibold text-slate-100">
+                    <Icon className={cn('h-4 w-4', active ? 'text-accent' : 'text-muted')} />
+                    {option.label}
+                  </span>
+                  <span className="text-[10px] leading-snug text-muted">{option.description}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <label className="mt-3 block text-xs font-medium text-muted" htmlFor="server-name">
           Название
         </label>
         <input
@@ -302,7 +364,7 @@ export function ServerRail() {
           className="input mt-1"
           value={name}
           maxLength={40}
-          placeholder="Например, «Игровой сервер»"
+          placeholder={kind === 'work' ? 'Например, «Команда»' : 'Например, «Игровой сервер»'}
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter') createServer();
@@ -348,8 +410,9 @@ export function ServerRail() {
           </>
         )}
         <p className="mt-2 text-[11px] leading-relaxed text-muted">
-          Вы станете администратором нового сервера. Внутри сразу появятся
-          голосовой канал «Общий» и текстовый «Общий чат».
+          {kind === 'work'
+            ? 'Вы станете администратором нового рабочего сервера. Внутри сразу появится чат «Общий»; голосового канала по умолчанию нет — конференцию можно запустить в любом чате.'
+            : 'Вы станете администратором нового сервера. Внутри сразу появятся голосовой канал «Общий» и текстовый «Общий чат».'}
         </p>
       </Modal>
 

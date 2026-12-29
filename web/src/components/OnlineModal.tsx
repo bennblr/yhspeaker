@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BellRing, MessageCircle, MonitorUp, Radio, Shield, ShieldCheck } from 'lucide-react';
+import { BellRing, MessageCircle, MonitorUp, Radio, Shield, ShieldCheck, Volume2 } from 'lucide-react';
 import type { OnlineUser } from '@tsds/shared';
 import { Modal } from './Modal';
 import { Avatar } from './Avatar';
@@ -167,6 +167,11 @@ export function OnlineModal({
                           {session.screenSharing && (
                             <span title="Демонстрирует экран" className="shrink-0">
                               <MonitorUp className="h-3 w-3 text-accent" />
+                            </span>
+                          )}
+                          {session.audioSharing && (
+                            <span title="Транслирует звук приложения" className="shrink-0">
+                              <Volume2 className="h-3 w-3 text-accent" />
                             </span>
                           )}
                         </span>

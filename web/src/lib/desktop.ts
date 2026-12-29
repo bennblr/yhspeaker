@@ -140,7 +140,7 @@ export interface DesktopBridge {
     sourceId: string,
     options?: { audio?: DesktopScreenAudioMode },
   ) => Promise<boolean>;
-  // Захват звука только выбранного окна (Windows).
+  // Захват звука только выбранного окна (Windows), появилось в клиенте 1.0.14.
   startWindowAudio?: (sourceId: string) => Promise<DesktopWindowAudioResult>;
   stopWindowAudio?: () => Promise<boolean>;
   onWindowAudioChunk?: (callback: (chunk: Uint8Array | ArrayBuffer) => void) => () => void;

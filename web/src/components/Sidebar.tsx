@@ -1,9 +1,11 @@
 import { createContext, useContext, useMemo, useState, type DragEvent } from 'react';
 import {
+  Briefcase,
   ChevronRight,
   GripVertical,
   Hash,
   HeadphoneOff,
+  Headphones,
   Lock,
   MessageCircle,
   MicOff,
@@ -152,6 +154,11 @@ function ParticipantRow({ user, speaking }: { user: OnlineUser; speaking: boolea
         )}
         {user.broadcasting && <Radio className="h-3 w-3 text-ok" />}
         {user.screenSharing && <MonitorUp className="h-3 w-3 text-accent" />}
+        {user.audioSharing && (
+          <span title="Транслирует звук приложения">
+            <Volume2 className="h-3 w-3 text-accent" />
+          </span>
+        )}
         {user.deafened && <HeadphoneOff className="h-3 w-3 text-danger/80" />}
         {(user.muted || user.serverMuted) && (
           <MicOff className={cn('h-3 w-3', user.serverMuted ? 'text-danger' : 'text-muted')} />
@@ -251,6 +258,11 @@ function CompactParticipants({ users, speaking }: { users: OnlineUser[]; speakin
             )}
             {user.broadcasting && <Radio className="h-3 w-3 shrink-0 text-ok" />}
             {user.screenSharing && <MonitorUp className="h-3 w-3 shrink-0 text-accent" />}
+            {user.audioSharing && (
+              <span title="Транслирует звук приложения">
+                <Volume2 className="h-3 w-3 shrink-0 text-accent" />
+              </span>
+            )}
             {user.deafened && <HeadphoneOff className="h-3 w-3 shrink-0 text-danger/80" />}
             {(user.muted || user.serverMuted) && (
               <MicOff
@@ -282,6 +294,7 @@ function ChannelRow({
   active,
   channelDrag,
   onClick,
+  workChat = false,
 }: {
   channel: Channel;
   users: OnlineUser[];
@@ -292,8 +305,10 @@ function ChannelRow({
   active: boolean;
   channelDrag: ChannelDragState;
   onClick: () => void;
+  workChat?: boolean;
 }) {
   const Icon = channel.type === 'voice' ? Volume2 : Hash;
+  const conferenceChat = workChat && channel.type === 'text';
   const drag = useContext(DragContext);
   const acceptsDrop = Boolean(
     drag?.user && channel.type === 'voice' && drag.user.channelId !== channel.id,
@@ -343,7 +358,7 @@ function ChannelRow({
           className={cn(
             'sidebar-item group',
             active && 'sidebar-item-active',
-            channel.type === 'voice' && connected && 'text-slate-100',
+            (channel.type === 'voice' || conferenceChat) && connected && 'text-slate-100',
             dropActive && 'bg-accent/15 ring-1 ring-inset ring-accent/60',
           )}
         >
@@ -354,7 +369,7 @@ function ChannelRow({
           <Icon
             className={cn(
               'h-4 w-4 shrink-0',
-              channel.type === 'voice' && connected ? 'text-ok' : 'text-muted',
+              (channel.type === 'voice' || conferenceChat) && connected ? 'text-ok' : 'text-muted',
             )}
           />
           <span className="min-w-0 flex-1 truncate">{channel.name}</span>
@@ -363,8 +378,17 @@ function ChannelRow({
               <Lock className="h-3 w-3" />
             </span>
           )}
-          {channel.type === 'voice' && connected && (
+          {(channel.type === 'voice' || conferenceChat) && connected && (
             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-ok" />
+          )}
+          {conferenceChat && users.length > 0 && (
+            <span
+              className="flex shrink-0 items-center gap-1 rounded-full bg-ok/15 px-1.5 py-0.5 text-[10px] font-semibold text-ok"
+              title={`Конференция: участников ${users.length}`}
+            >
+              <Headphones className="h-3 w-3" />
+              {users.length}
+            </span>
           )}
           {channel.type === 'voice' && (
             <span
@@ -374,7 +398,7 @@ function ChannelRow({
               {users.length}
             </span>
           )}
-          {channel.type === 'text' && (
+          {channel.type === 'text' && (!conferenceChat || users.length === 0) && (
             <span
               className="shrink-0 text-[10px] font-semibold text-muted/80"
               title={`Сообщений: ${messageCount}`}
@@ -478,6 +502,7 @@ export function Sidebar({
   const channels = useApp((state) => state.channels);
   const config = useApp((state) => state.config);
   const serverName = useApp((state) => state.serverName);
+  const serverKind = useApp((state) => state.serverKind);
   const activeChannelId = useApp((state) => state.activeChannelId);
   const unread = useApp((state) => state.unread);
   const messageCounts = useApp((state) => state.messageCounts);
@@ -504,6 +529,7 @@ export function Sidebar({
       return left - right;
     });
   }, [channels, channelOrder]);
+  const isWorkServer = serverKind === 'work';
   const voiceChannels = orderedChannels.filter((channel) => channel.type === 'voice');
   const textChannels = orderedChannels.filter((channel) => channel.type === 'text');
   const canManageChannels = hasPermission(me, roles, 'channels');
@@ -582,7 +608,7 @@ export function Sidebar({
   );
 
   function handleChannel(channel: Channel) {
-    if (channel.type === 'voice' && voiceChannelId !== channel.id) {
+    if (!isWorkServer && channel.type === 'voice' && voiceChannelId !== channel.id) {
       void joinVoice(channel.id);
     } else {
       selectChannel(channel.id);
@@ -597,8 +623,15 @@ export function Sidebar({
           <Radio className="h-5 w-5 text-white" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-bold tracking-wide text-white">
-            {serverName ?? serverLabel(config?.serverName)}
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-sm font-bold tracking-wide text-white">
+              {serverName ?? serverLabel(config?.serverName)}
+            </span>
+            {isWorkServer && (
+              <span title="Рабочий сервер" className="shrink-0 text-muted">
+                <Briefcase className="h-3.5 w-3.5" />
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -661,33 +694,37 @@ export function Sidebar({
           )}
         </button>
         <DragContext.Provider value={dragState}>
-        <SectionTitle
-          collapsed={sidebarCollapsed.voice}
-          onToggle={() => toggleSidebarSection('voice')}
-          onAdd={canManageChannels ? onOpenAdmin : undefined}
-        >
-          Голосовые каналы
-        </SectionTitle>
-        {!sidebarCollapsed.voice && (
-          <div className="space-y-0.5">
-            {voiceChannels.map((channel) => {
-              const inChannel = users.filter((user) => user.channelId === channel.id);
-              return (
-                <ChannelRow
-                  key={channel.id}
-                  channel={channel}
-                  users={inChannel}
-                  speaking={speakingSet}
-                  unread={0}
-                  messageCount={0}
-                  connected={voiceChannelId === channel.id}
-                  active={!dmOpen && activeChannelId === channel.id}
-                  channelDrag={channelDrag}
-                  onClick={() => handleChannel(channel)}
-                />
-              );
-            })}
-          </div>
+        {!isWorkServer && (
+          <>
+            <SectionTitle
+              collapsed={sidebarCollapsed.voice}
+              onToggle={() => toggleSidebarSection('voice')}
+              onAdd={canManageChannels ? onOpenAdmin : undefined}
+            >
+              Голосовые каналы
+            </SectionTitle>
+            {!sidebarCollapsed.voice && (
+              <div className="space-y-0.5">
+                {voiceChannels.map((channel) => {
+                  const inChannel = users.filter((user) => user.channelId === channel.id);
+                  return (
+                    <ChannelRow
+                      key={channel.id}
+                      channel={channel}
+                      users={inChannel}
+                      speaking={speakingSet}
+                      unread={0}
+                      messageCount={0}
+                      connected={voiceChannelId === channel.id}
+                      active={!dmOpen && activeChannelId === channel.id}
+                      channelDrag={channelDrag}
+                      onClick={() => handleChannel(channel)}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </>
         )}
 
         <SectionTitle
@@ -695,30 +732,38 @@ export function Sidebar({
           onToggle={() => toggleSidebarSection('text')}
           onAdd={canManageChannels ? onOpenAdmin : undefined}
         >
-          Текстовые каналы
+          {isWorkServer ? 'Чаты' : 'Текстовые каналы'}
         </SectionTitle>
         {!sidebarCollapsed.text && (
           <div className="space-y-0.5">
-            {textChannels.map((channel) => (
-              <ChannelRow
-                key={channel.id}
-                channel={channel}
-                users={[]}
-                speaking={speakingSet}
-                unread={unread[channel.id] ?? 0}
-                messageCount={messageCounts[channel.id] ?? 0}
-                connected={false}
-                active={!dmOpen && activeChannelId === channel.id}
-                channelDrag={channelDrag}
-                onClick={() => handleChannel(channel)}
-              />
-            ))}
+            {textChannels.map((channel) => {
+              const inConference = isWorkServer
+                ? users.filter((user) => user.channelId === channel.id)
+                : [];
+              return (
+                <ChannelRow
+                  key={channel.id}
+                  channel={channel}
+                  users={inConference}
+                  speaking={speakingSet}
+                  unread={unread[channel.id] ?? 0}
+                  messageCount={messageCounts[channel.id] ?? 0}
+                  connected={isWorkServer && voiceChannelId === channel.id}
+                  active={!dmOpen && activeChannelId === channel.id}
+                  channelDrag={channelDrag}
+                  onClick={() => handleChannel(channel)}
+                  workChat={isWorkServer}
+                />
+              );
+            })}
           </div>
         )}
 
-        {channels.length === 0 && (
+        {(isWorkServer ? textChannels.length === 0 : channels.length === 0) && (
           <p className="px-2 py-6 text-center text-xs text-muted">
-            Каналов пока нет. Администратор может создать их в панели управления.
+            {isWorkServer
+              ? 'Чатов пока нет. Администратор может создать их в панели управления.'
+              : 'Каналов пока нет. Администратор может создать их в панели управления.'}
           </p>
         )}
         </DragContext.Provider>

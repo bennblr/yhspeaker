@@ -18,6 +18,10 @@ export const BASE_ROLE_LABELS: Record<BaseRole, string> = {
   admin: 'Админ',
 };
 export type ChannelType = 'voice' | 'text';
+
+// Игровой сервер — привычные голосовые и текстовые каналы. Рабочий — чаты
+// как в Slack: голосовых каналов нет, конференции запускаются внутри чатов.
+export type ServerKind = 'gaming' | 'work';
 export type ProducerSource = 'mic' | 'screen';
 export type MediaKind = 'audio' | 'video';
 
@@ -166,6 +170,8 @@ export interface OnlineUser {
   whispering: boolean;
   whisperTargetIds: string[];
   screenSharing: boolean;
+  // Участник транслирует звук приложения (без изображения или вместе с ним).
+  audioSharing: boolean;
   // Общий администратор платформы: права администратора на всех серверах.
   platformAdmin?: boolean;
   // Сервер, в голосовом канале которого сидит участник (может отличаться от
@@ -295,6 +301,7 @@ export interface ClientConfig extends PublicServerConfig {
 export interface ServerSummary {
   id: string;
   name: string;
+  kind: ServerKind;
   ownerId: string;
   role: BaseRole;
   memberCount: number;
@@ -332,7 +339,7 @@ export interface InitState {
   // Количество сохранённых сообщений по каналам: сервер хранит только хвост истории.
   messageCounts?: Record<string, number>;
   // Активный сервер подключения и все серверы, где состоит аккаунт.
-  server: { id: string; name: string; domain?: string } | null;
+  server: { id: string; name: string; kind: ServerKind; domain?: string } | null;
   servers: ServerSummary[];
   // Настройки уведомлений текущего аккаунта.
   notifications?: NotificationPrefs;
@@ -593,7 +600,7 @@ export interface ClientToServerEvents {
     ack?: (res: ServerActionResult) => void,
   ) => void;
   'server:create': (
-    payload: { name: string; standalone?: boolean; slug?: string },
+    payload: { name: string; kind?: ServerKind; standalone?: boolean; slug?: string },
     ack?: (res: ServerActionResult) => void,
   ) => void;
   'server:join': (

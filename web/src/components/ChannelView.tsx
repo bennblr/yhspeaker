@@ -1,10 +1,21 @@
 import { useEffect, useState } from 'react';
-import { ChevronDown, ChevronUp, Download, Hash, LogOut, Users, Volume2 } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Hash,
+  Headphones,
+  LogOut,
+  PhoneCall,
+  Users,
+  Volume2,
+} from 'lucide-react';
 import type { Channel } from '@tsds/shared';
+import { Avatar } from './Avatar';
 import { Chat } from './Chat';
 import { BroadcastBanner, VoiceStage } from './VoiceStage';
 import { useApp } from '../lib/store';
-import { leaveVoice } from '../lib/actions';
+import { joinVoice, leaveVoice } from '../lib/actions';
 import { desktop } from '../lib/desktop';
 import { cn } from '../lib/utils';
 
@@ -61,11 +72,14 @@ function DesktopDownloadBanner() {
 
 export function ChannelView({ channel }: { channel: Channel }) {
   const users = useApp((state) => state.users);
+  const serverKind = useApp((state) => state.serverKind);
   const voiceChannelId = useApp((state) => state.voice.channelId);
   const connected = voiceChannelId === channel.id;
   const inChannel = users.filter((user) => user.channelId === channel.id);
   const isVoice = channel.type === 'voice';
-  const Icon = isVoice ? Volume2 : Hash;
+  const isWorkChat = serverKind === 'work' && channel.type === 'text';
+  const conferenceActive = isWorkChat && inChannel.length > 0;
+  const Icon = isWorkChat ? Headphones : isVoice ? Volume2 : Hash;
   const [chatExpanded, setChatExpanded] = useState(false);
 
   return (
@@ -82,7 +96,11 @@ export function ChannelView({ channel }: { channel: Channel }) {
                 ? connected
                   ? `Голос подключён · ${inChannel.length} в канале`
                   : `${inChannel.length} в канале`
-                : 'Текстовый канал'}
+                : isWorkChat
+                  ? connected || conferenceActive
+                    ? `Конференция · участников: ${inChannel.length}`
+                    : 'Чат · голос включается только по кнопке'
+                  : 'Текстовый канал'}
             </p>
           </div>
         </div>
@@ -98,6 +116,23 @@ export function ChannelView({ channel }: { channel: Channel }) {
               <span className="hidden items-center gap-1.5 rounded-full border border-line bg-panel2 px-3 py-1.5 text-[11px] text-muted sm:flex">
                 <span className="h-1.5 w-1.5 rounded-full bg-muted/60" />
                 вы не в голосовом канале
+              </span>
+            )
+          ) : isWorkChat ? (
+            connected ? (
+              <button className="btn-ghost h-8 px-3 text-xs" onClick={leaveVoice}>
+                <LogOut className="h-3.5 w-3.5" />
+                Отключиться
+              </button>
+            ) : (
+              <span className="hidden items-center gap-1.5 rounded-full border border-line bg-panel2 px-3 py-1.5 text-[11px] text-muted sm:flex">
+                <span
+                  className={cn(
+                    'h-1.5 w-1.5 rounded-full',
+                    conferenceActive ? 'bg-ok' : 'bg-muted/60',
+                  )}
+                />
+                {conferenceActive ? 'идёт конференция' : 'голос выключен'}
               </span>
             )
           ) : (
@@ -155,7 +190,64 @@ export function ChannelView({ channel }: { channel: Channel }) {
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
-          <Chat channelId={channel.id} placeholder={`Сообщение в #${channel.name}`} />
+          {isWorkChat &&
+            (connected ? (
+              <div className="max-h-[48vh] shrink-0 overflow-y-auto border-b border-line bg-panel/25">
+                <VoiceStage channel={channel} conference />
+              </div>
+            ) : (
+              <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-line bg-panel/40 px-3 py-2.5 sm:px-5">
+                <span
+                  className={cn(
+                    'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border',
+                    conferenceActive
+                      ? 'border-ok/30 bg-ok/10 text-ok'
+                      : 'border-line bg-panel2 text-muted',
+                  )}
+                >
+                  <Headphones className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-slate-100">
+                    {conferenceActive
+                      ? `Идёт конференция · участников: ${inChannel.length}`
+                      : 'Конференция в чате'}
+                  </div>
+                  <div className="text-[11px] text-muted">
+                    {conferenceActive
+                      ? 'Присоединитесь, чтобы слышать участников'
+                      : 'Голос не включается автоматически — запустите при необходимости'}
+                  </div>
+                </div>
+                {conferenceActive && (
+                  <div className="hidden items-center -space-x-1.5 sm:flex">
+                    {inChannel.slice(0, 4).map((user) => (
+                      <Avatar key={user.sessionId} id={user.id} name={user.displayName} size="xs" />
+                    ))}
+                    {inChannel.length > 4 && (
+                      <span className="flex h-6 min-w-6 items-center justify-center rounded-full border border-line bg-panel2 px-1.5 text-[10px] font-semibold text-muted">
+                        +{inChannel.length - 4}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <button
+                  className={cn('h-8 shrink-0 px-3 text-xs', conferenceActive ? 'btn-primary' : 'btn-ghost')}
+                  onClick={() => void joinVoice(channel.id)}
+                >
+                  {conferenceActive ? (
+                    <PhoneCall className="h-3.5 w-3.5" />
+                  ) : (
+                    <Headphones className="h-3.5 w-3.5" />
+                  )}
+                  {conferenceActive ? 'Присоединиться' : 'Начать конференцию'}
+                </button>
+              </div>
+            ))}
+          <Chat
+            channelId={channel.id}
+            placeholder={`Сообщение в #${channel.name}`}
+          />
         </div>
       )}
     </div>

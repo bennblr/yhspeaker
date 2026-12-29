@@ -53,6 +53,7 @@ export class SessionService {
       whispering: false,
       whisperTargetIds: [],
       screenSharing: false,
+      audioSharing: false,
       platformAdmin: account.platformAdmin,
       voiceServerId: null,
     };

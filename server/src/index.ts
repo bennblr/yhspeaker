@@ -36,6 +36,7 @@ import {
   type PresencePing,
   type Role,
   type RolePermissions,
+  type ServerKind,
   type ServerSummary,
   type UserStatus,
 } from '@tsds/shared';
@@ -738,6 +739,7 @@ function serverSummaries(account: Account): ServerSummary[] {
     const local: ServerSummary[] = store.servers().map((server) => ({
       id: server.id,
       name: server.name,
+      kind: server.kind,
       ownerId: server.ownerId,
       role: 'admin',
       memberCount: store.memberIds(server.id).length,
@@ -758,6 +760,7 @@ function serverSummaries(account: Account): ServerSummary[] {
       external.push({
         id: `ext:${item.tenantId}:${item.serverId ?? 'primary'}`,
         name: item.name,
+        kind: item.kind ?? 'gaming',
         ownerId: '',
         role: 'admin',
         memberCount: item.memberCount ?? 0,
@@ -789,6 +792,7 @@ function serverSummaries(account: Account): ServerSummary[] {
     return {
       id: server.id,
       name: server.name,
+      kind: server.kind,
       ownerId: server.ownerId,
       role: membership.role,
       memberCount: store.memberIds(server.id).length,
@@ -872,7 +876,7 @@ function sendInit(socket: AppSocket, account: Account): void {
       visibleChannels.map((channel) => [channel.id, store.messageCount(channel.id)]),
     ),
     server: server
-      ? { id: server.id, name: server.name, domain: serverDomain(server) }
+      ? { id: server.id, name: server.name, kind: server.kind, domain: serverDomain(server) }
       : null,
     servers: serverSummaries(account),
     notifications: store.notificationsOf(online.id),
@@ -1777,6 +1781,7 @@ io.on('connection', async (socket: AppSocket) => {
         ack?.({ ok: false, error: 'Название сервера: минимум 2 символа' });
         return;
       }
+      const kind: ServerKind = payload?.kind === 'work' ? 'work' : 'gaming';
       const allowed = store.membershipsOf(me.id).some((membership) =>
         hasPermission(
           { role: membership.role, roleIds: membership.roleIds },
@@ -1798,10 +1803,11 @@ io.on('connection', async (socket: AppSocket) => {
           ack?.({ ok: false, error: 'Самостоятельные серверы недоступны на этом сервере' });
           return;
         }
-        const server = store.createServer(name, me.id);
+        const server = store.createServer(name, me.id, kind);
         const created = await platform.create({
           serverId: server.id,
           name,
+          kind,
           ownerId: me.id,
           ownerName: me.displayName,
           slug: rawSlug || undefined,
@@ -1833,7 +1839,7 @@ io.on('connection', async (socket: AppSocket) => {
         );
         return;
       }
-      const server = store.createServer(name, me.id);
+      const server = store.createServer(name, me.id, kind);
       const result = await selectServer(socket, sessionId, me, server.id);
       emitServers(me.id);
       emitServersForPlatformAdmins();
@@ -2371,6 +2377,13 @@ io.on('connection', async (socket: AppSocket) => {
       }
       const serverId = me.serverId;
       const body = parseBody(channelSchema, payload);
+      if (body.type === 'voice' && store.serverById(serverId)?.kind === 'work') {
+        ack?.({
+          ok: false,
+          error: 'В рабочем сервере только чаты — конференция запускается внутри чата',
+        });
+        return;
+      }
       if (store.channelByName(serverId, body.name)) {
         ack?.({ ok: false, error: 'Канал с таким названием уже существует' });
         return;

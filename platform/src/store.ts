@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import bcrypt from 'bcryptjs';
-import { MAX_VOICE_PARTICIPANTS, MIN_VOICE_PARTICIPANTS } from '@tsds/shared';
+import { MAX_VOICE_PARTICIPANTS, MIN_VOICE_PARTICIPANTS, type ServerKind } from '@tsds/shared';
 
 export interface TenantRecord {
   id: string;
@@ -28,6 +28,7 @@ export interface StandaloneRecord {
   tenantId: string;
   serverId: string;
   name: string;
+  kind: ServerKind;
   slug: string;
   domain: string;
   ownerId: string;
@@ -131,6 +132,7 @@ function normalizeStandalone(raw: unknown): StandaloneRecord | null {
     tenantId: item.tenantId,
     serverId: item.serverId,
     name: item.name,
+    kind: item.kind === 'work' ? 'work' : 'gaming',
     slug: typeof item.slug === 'string' ? item.slug : item.domain.split('.')[0] ?? '',
     domain: item.domain,
     ownerId: typeof item.ownerId === 'string' ? item.ownerId : '',
