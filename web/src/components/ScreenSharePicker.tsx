@@ -159,6 +159,9 @@ export function ScreenSharePicker() {
       const selected = await desktop?.selectScreenSource?.(source.id, { audio: sourceAudio });
       if (!selected) throw new Error('source not selected');
       closeScreenSharePicker();
+      if (source.minimized && source.kind === 'window') {
+        toast('info', `Окно «${source.name}» свёрнуто — разворачиваем его для показа`);
+      }
       await voice.startScreenShare({
         quality,
         audio: sourceAudio,
@@ -260,10 +263,10 @@ export function ScreenSharePicker() {
         <p className="text-[11px] leading-relaxed text-muted">
           {audioOnly
             ? nativePicker
-              ? 'В списке только окна, открытые сейчас. Чтобы появилось новое окно, сверните игру или приложение и нажмите «Обновить».'
+              ? 'Свёрнутые окна тоже в списке — их звук можно транслировать, не разворачивая. Если нужного окна нет, запустите приложение и нажмите «Обновить».'
               : 'Во время трансляции звук можно выключать и включать в карточке трансляции.'
             : nativePicker
-              ? 'В списке только окна, открытые сейчас. Чтобы появилось новое окно, сверните игру или приложение и нажмите «Обновить».'
+              ? 'Свёрнутые окна тоже в списке: при показе окно автоматически развернётся. Если нужного окна нет, запустите приложение и нажмите «Обновить».'
               : 'Качество и звук можно менять и во время показа.'}
           {audioOnly
             ? ' Трансляцию можно остановить кнопкой «Остановить».'
@@ -477,8 +480,15 @@ export function ScreenSharePicker() {
                           className="h-full w-full object-contain"
                           draggable={false}
                         />
+                      ) : source.kind === 'window' ? (
+                        <AppWindow className="h-7 w-7 text-muted" />
                       ) : (
                         <Monitor className="h-7 w-7 text-muted" />
+                      )}
+                      {source.minimized && (
+                        <span className="absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-slate-200">
+                          свёрнуто
+                        </span>
                       )}
                       {busyId === source.id && (
                         <span className="absolute inset-0 flex items-center justify-center bg-black/50">

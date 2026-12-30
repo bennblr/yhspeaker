@@ -1,6 +1,6 @@
 {
   "name": "@tsds/desktop",
-  "version": "1.0.15",
+  "version": "1.0.16",
   "private": true,
   "description": "LA2Speak desktop client for Windows",
   "author": "LA2Speak",
@@ -25,6 +25,7 @@
       "main.js",
       "preload.js",
       "native/window-audio.cs",
+      "native/window-list.cs",
       "server-url.js",
       "launcher.html",
       "launcher.js",

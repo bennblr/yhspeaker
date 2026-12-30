@@ -95,7 +95,7 @@ let pendingDisplayAudioMode = 'off';
 // Захват звука конкретного окна (WASAPI process loopback) через helper-процесс.
 let windowAudioProcess = null;
 let windowAudioOwnerId = null;
-let windowAudioHelperPromise = null;
+const nativeHelperPromises = new Map();
 // Всплывающие уведомления поверх всех окон: отдельное окно справа внизу.
 let toastWindow = null;
 let toastReady = false;
@@ -1453,18 +1453,40 @@ ipcMain.on('notify:show', (_event, payload) => {
 ipcMain.on('toast:clicked', () => handleToastClick());
 
 ipcMain.handle('screen:get-sources', async () => {
-  const sources = await desktopCapturer.getSources({
-    types: ['screen', 'window'],
-    thumbnailSize: { width: 320, height: 180 },
-    fetchWindowIcons: true,
-  });
-  return sources.map((source) => ({
+  const [sources, minimized] = await Promise.all([
+    desktopCapturer.getSources({
+      types: ['screen', 'window'],
+      thumbnailSize: { width: 320, height: 180 },
+      fetchWindowIcons: true,
+    }),
+    listMinimizedWindows(),
+  ]);
+  const seenWindowIds = new Set(
+    sources.filter((source) => source.id.startsWith('window:')).map((source) => source.id),
+  );
+  const result = sources.map((source) => ({
     id: source.id,
     name: source.name,
     kind: source.id.startsWith('screen:') ? 'screen' : 'window',
     thumbnail: source.thumbnail && !source.thumbnail.isEmpty() ? source.thumbnail.toDataURL() : '',
     appIcon: source.appIcon && !source.appIcon.isEmpty() ? source.appIcon.toDataURL() : '',
+    minimized: false,
   }));
+  for (const windowItem of minimized) {
+    if (sources.some((source) => source.id.startsWith(`window:${windowItem.hwnd}:`))) continue;
+    const id = `window:${windowItem.hwnd}:0`;
+    if (seenWindowIds.has(id)) continue;
+    seenWindowIds.add(id);
+    result.push({
+      id,
+      name: windowItem.name,
+      kind: 'window',
+      thumbnail: '',
+      appIcon: '',
+      minimized: true,
+    });
+  }
+  return result;
 });
 
 ipcMain.handle('screen:select-source', (_event, sourceId, options) => {
@@ -1474,22 +1496,25 @@ ipcMain.handle('screen:select-source', (_event, sourceId, options) => {
   return Boolean(pendingDisplaySourceId);
 });
 
-function windowAudioHelperPaths() {
-  const dir = app.getPath('userData');
-  return {
-    sourceCopy: path.join(dir, 'window-audio.cs'),
-    exe: path.join(dir, 'la2speak-window-audio.exe'),
-  };
+function resolveCscCompiler() {
+  const windir = process.env.WINDIR || 'C:\\Windows';
+  return [
+    path.join(windir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    path.join(windir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe'),
+  ].find((candidate) => fs.existsSync(candidate));
 }
 
-async function ensureWindowAudioHelper() {
+async function ensureNativeHelper(exeName, sourceName) {
   if (process.platform !== 'win32') {
-    throw new Error('Захват звука окна доступен только в Windows');
+    throw new Error('Системный помощник доступен только в Windows');
   }
-  if (windowAudioHelperPromise) return windowAudioHelperPromise;
-  windowAudioHelperPromise = (async () => {
-    const { sourceCopy, exe } = windowAudioHelperPaths();
-    const source = fs.readFileSync(path.join(__dirname, 'native', 'window-audio.cs'), 'utf8');
+  const cached = nativeHelperPromises.get(exeName);
+  if (cached) return cached;
+  const promise = (async () => {
+    const dir = app.getPath('userData');
+    const sourceCopy = path.join(dir, sourceName);
+    const exe = path.join(dir, exeName);
+    const source = fs.readFileSync(path.join(__dirname, 'native', sourceName), 'utf8');
     let existing = '';
     try {
       existing = fs.readFileSync(sourceCopy, 'utf8');
@@ -1503,12 +1528,8 @@ async function ensureWindowAudioHelper() {
     }
     if (!sourceChanged && fs.existsSync(exe)) return exe;
 
-    const windir = process.env.WINDIR || 'C:\\Windows';
-    const csc = [
-      path.join(windir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
-      path.join(windir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe'),
-    ].find((candidate) => fs.existsSync(candidate));
-    if (!csc) throw new Error('Не найден компилятор .NET для захвата звука окна');
+    const csc = resolveCscCompiler();
+    if (!csc) throw new Error('Не найден компилятор .NET для системного помощника');
 
     const tempExe = `${exe}.${process.pid}.tmp`;
     await new Promise((resolve, reject) => {
@@ -1539,10 +1560,83 @@ async function ensureWindowAudioHelper() {
     }
     return exe;
   })().catch((error) => {
-    windowAudioHelperPromise = null;
+    nativeHelperPromises.delete(exeName);
     throw error;
   });
-  return windowAudioHelperPromise;
+  nativeHelperPromises.set(exeName, promise);
+  return promise;
+}
+
+async function ensureWindowAudioHelper() {
+  if (process.platform !== 'win32') {
+    throw new Error('Захват звука окна доступен только в Windows');
+  }
+  return ensureNativeHelper('la2speak-window-audio.exe', 'window-audio.cs');
+}
+
+function runNativeHelper(exe, args, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let settled = false;
+    let timer = null;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(value);
+    };
+    const child = spawn(exe, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        /* уже завершён */
+      }
+      finish(stdout);
+    }, timeoutMs);
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString();
+    });
+    child.once('error', () => finish(''));
+    child.once('exit', () => finish(stdout));
+  });
+}
+
+async function listMinimizedWindows() {
+  if (process.platform !== 'win32') return [];
+  try {
+    const exe = await ensureNativeHelper('la2speak-window-list.exe', 'window-list.cs');
+    const stdout = await runNativeHelper(exe, [
+      '--list',
+      '--exclude-pid',
+      String(process.pid),
+    ]);
+    return stdout
+      .split(/\r?\n/)
+      .map((line) => {
+        const [rawId, encoded] = line.split('\t');
+        const hwnd = Number(rawId);
+        if (!Number.isFinite(hwnd) || hwnd <= 0 || !encoded) return null;
+        const name = Buffer.from(encoded, 'base64').toString('utf8').trim();
+        return name ? { hwnd, name } : null;
+      })
+      .filter(Boolean);
+  } catch (error) {
+    console.warn('[desktop] minimized window list failed', error);
+    return [];
+  }
+}
+
+async function restoreNativeWindow(hwnd) {
+  if (process.platform !== 'win32' || !Number.isFinite(hwnd) || hwnd <= 0) return false;
+  try {
+    const exe = await ensureNativeHelper('la2speak-window-list.exe', 'window-list.cs');
+    await runNativeHelper(exe, ['--restore', String(hwnd)], 2000);
+    return true;
+  } catch (error) {
+    console.warn('[desktop] restore window failed', error);
+    return false;
+  }
 }
 
 function stopWindowAudio(notify = false, reason = '') {
@@ -1819,35 +1913,54 @@ function configureSession() {
     ].includes(permission);
   });
 
-  ses.setDisplayMediaRequestHandler((_request, callback) => {
-    desktopCapturer
-      .getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } })
-      .then((sources) => {
-        const pending = pendingDisplaySourceId;
-        const pendingAudio = pendingDisplayAudioMode;
-        pendingDisplaySourceId = null;
-        pendingDisplayAudioMode = 'off';
-        const source =
-          (pending && sources.find((item) => item.id === pending)) ||
+  ses.setDisplayMediaRequestHandler((request, callback) => {
+    (async () => {
+      const pending = pendingDisplaySourceId;
+      const pendingAudio = pendingDisplayAudioMode;
+      pendingDisplaySourceId = null;
+      pendingDisplayAudioMode = 'off';
+      const fetchSources = () =>
+        desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
+      let sources = await fetchSources();
+      let source = pending ? sources.find((item) => item.id === pending) || null : null;
+      // Свёрнутое окно Chromium не отдаёт в списке источников: разворачиваем его
+      // без активации и ждём, пока оно появится для захвата.
+      if (pending && !source) {
+        const match = /^window:(\d+):/.exec(pending);
+        if (match) {
+          const hwnd = Number(match[1]);
+          await restoreNativeWindow(hwnd);
+          for (let attempt = 0; attempt < 8 && !source; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 250 : 150));
+            sources = await fetchSources();
+            source =
+              sources.find((item) => item.id === pending) ||
+              sources.find((item) => item.id.startsWith(`window:${hwnd}:`)) ||
+              null;
+          }
+        }
+      }
+      if (!source && (!pending || pending.startsWith('screen:'))) {
+        source =
           sources.find((item) => item.id.startsWith(`screen:${screen.getPrimaryDisplay().id}:`)) ||
           sources.find((item) => item.id.startsWith('screen:')) ||
-          sources[0];
-        if (!source) {
-          callback({});
-          return;
-        }
-        // Системный звук Windows (loopback) отдаём только когда его явно выбрали;
-        // звук конкретного окна захватывает отдельный helper.
-        const systemAudio =
-          process.platform === 'win32' &&
-          request.audioRequested &&
-          pendingAudio === 'system';
-        callback(systemAudio ? { video: source, audio: 'loopback' } : { video: source });
-      })
-      .catch((error) => {
-        console.error('[desktop] display media failed', error);
+          (pending ? null : sources[0] || null);
+      }
+      if (!source) {
         callback({});
-      });
+        return;
+      }
+      // Системный звук Windows (loopback) отдаём только когда его явно выбрали;
+      // звук конкретного окна захватывает отдельный helper.
+      const systemAudio =
+        process.platform === 'win32' &&
+        request.audioRequested &&
+        pendingAudio === 'system';
+      callback(systemAudio ? { video: source, audio: 'loopback' } : { video: source });
+    })().catch((error) => {
+      console.error('[desktop] display media failed', error);
+      callback({});
+    });
   });
 }
 

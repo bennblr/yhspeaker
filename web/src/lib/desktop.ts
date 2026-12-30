@@ -103,6 +103,7 @@ export interface DesktopScreenSource {
   kind: 'screen' | 'window';
   thumbnail: string;
   appIcon: string;
+  minimized?: boolean;
 }
 
 export interface DesktopNotifyRoute {
