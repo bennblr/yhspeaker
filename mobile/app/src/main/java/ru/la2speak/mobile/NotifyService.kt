@@ -4,6 +4,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -33,6 +34,38 @@ class NotifyService : Service() {
     private var stopping = false
 
     private var inForeground = false
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        NotificationHelper.ensureChannels(this)
+        acquireLocks()
+    }
+
+    // Без удержания процессора и Wi-Fi телефон засыпает в фоне, поток SSE
+    // перестаёт читаться и сообщения приходят только после открытия приложения.
+    private fun acquireLocks() {
+        val power = getSystemService(PowerManager::class.java)
+        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "la2speak:notify").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+        val wifi = applicationContext.getSystemService(WifiManager::class.java)
+        @Suppress("DEPRECATION")
+        val wifiMode = WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        wifiLock = wifi?.createWifiLock(wifiMode, "la2speak:notify")?.apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
+    private fun releaseLocks() {
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+        wifiLock?.let { if (it.isHeld) it.release() }
+        wifiLock = null
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -95,7 +128,7 @@ class NotifyService : Service() {
                 connection = conn
                 conn.requestMethod = "GET"
                 conn.connectTimeout = 15_000
-                conn.readTimeout = 60_000
+                conn.readTimeout = 45_000
                 conn.useCaches = false
                 conn.setRequestProperty("Authorization", "Bearer $token")
                 conn.setRequestProperty("Accept", "text/event-stream")
@@ -189,6 +222,7 @@ class NotifyService : Service() {
         connection = null
         worker?.interrupt()
         worker = null
+        releaseLocks()
         if (inForeground) stopForeground(STOP_FOREGROUND_REMOVE)
         inForeground = false
         super.onDestroy()

@@ -69,6 +69,9 @@ class WebAppActivity : AppCompatActivity() {
         }
         serverUrl = resolved
         AppPrefs.setServer(this, serverUrl)
+        val notifyToken = AppPrefs.notifyToken(this)
+        val canUseFcm = AppPrefs.notifyUsesFcm(this) && FirebaseApp.getApps(this).isNotEmpty()
+        if (!notifyToken.isNullOrBlank() && !canUseFcm) NotifyService.start(this)
         intent.getStringExtra(EXTRA_DM)?.let { AppPrefs.setPendingDm(this, it) }
         intent.getStringExtra(EXTRA_CHANNEL)?.let {
             AppPrefs.setPendingChannel(this, it, intent.getStringExtra(EXTRA_SERVER_ID))

@@ -1,5 +1,6 @@
 package ru.la2speak.mobile
 
+import android.os.PowerManager
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 
@@ -10,9 +11,11 @@ class PushService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        // Приложение открыто: сообщение уже пришло по сокету, системное
-        // уведомление только задвоило бы его.
-        if (NativeEvents.isAttached()) return
+        // Приложение открыто и экран горит: сообщение уже пришло по сокету,
+        // системное уведомление только задвоило бы его. В фоне уведомление
+        // показываем, даже если WebView остался в памяти.
+        val power = getSystemService(PowerManager::class.java)
+        if (AppVisibility.webAppForeground && (power?.isInteractive ?: false)) return
 
         val data = message.data
         val type = data["type"]
