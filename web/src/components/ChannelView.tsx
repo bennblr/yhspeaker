@@ -284,10 +284,10 @@ export function ChannelView({
           {(!chatCollapsed || chatExpanded) && (
             <div
               className={cn(
-                'relative flex min-h-0 flex-col border-line lg:static lg:h-auto lg:shrink-0 lg:border-l lg:border-t-0',
+                'flex min-h-0 flex-col border-line lg:h-auto lg:shrink-0 lg:border-l lg:border-t-0',
                 chatExpanded
                   ? 'fixed inset-0 z-40 bg-bg lg:bg-panel/40'
-                  : 'hidden bg-panel/40 lg:flex',
+                  : 'relative hidden bg-panel/40 lg:flex',
               )}
               style={
                 chatExpanded

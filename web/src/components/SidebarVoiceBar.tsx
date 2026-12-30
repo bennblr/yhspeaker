@@ -94,18 +94,13 @@ export function SidebarVoiceBar() {
             title={label}
             aria-label={label}
             className={cn(
-              'flex h-9 min-w-0 flex-1 items-center justify-center gap-2 rounded-lg border px-2 text-xs font-semibold transition',
+              'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition',
               micMuted
                 ? 'border-danger/30 bg-danger/10 text-danger hover:bg-danger/15'
                 : 'border-ok/25 bg-ok/10 text-ok hover:bg-ok/15',
             )}
           >
-            {micMuted ? (
-              <MicOff className="h-4 w-4 shrink-0" />
-            ) : (
-              <Mic className="h-4 w-4 shrink-0" />
-            )}
-            <span className="truncate">{micMuted ? 'Микрофон выкл.' : 'Микрофон'}</span>
+            {micMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
           </button>
           <button
             type="button"
