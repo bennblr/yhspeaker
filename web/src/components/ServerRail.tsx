@@ -8,7 +8,6 @@ import {
   Globe2,
   LogIn,
   Plus,
-  Server as ServerIcon,
 } from 'lucide-react';
 import type { ServerKind, ServerSummary } from '@tsds/shared';
 import { Modal } from './Modal';
@@ -30,6 +29,7 @@ const LINK_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])$/;
 export function ServerRail() {
   const servers = useApp((state) => state.servers);
   const serverId = useApp((state) => state.serverId);
+  const users = useApp((state) => state.users);
   const me = useApp((state) => state.me);
   const standaloneEnabled = useApp((state) => Boolean(state.config?.standaloneServers));
   const domainSuffix = useApp((state) => state.config?.serverDomainSuffix ?? '');
@@ -51,6 +51,10 @@ export function ServerRail() {
   const canCreate = servers.some((server) => server.canCreate);
   const isGuest = Boolean(me?.isGuest);
   const slugValid = LINK_SLUG_RE.test(slug);
+  const channelOnline = useMemo(
+    () => users.filter((user) => Boolean(user.channelId)).length,
+    [users],
+  );
 
   function socketOrToast() {
     const socket = getSocket();
@@ -199,8 +203,12 @@ export function ServerRail() {
   return (
     <>
       <aside className="flex w-[68px] shrink-0 flex-col items-center gap-2 border-r border-line bg-bg py-3">
-        <div className="mb-1 flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-accent to-accent2 shadow-glow">
-          <ServerIcon className="h-5 w-5 text-white" />
+        <div
+          title={`Сейчас в каналах: ${channelOnline}`}
+          aria-label={`Сейчас в каналах: ${channelOnline}`}
+          className="mb-1 flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-accent to-accent2 text-sm font-bold tabular-nums text-white shadow-glow"
+        >
+          {channelOnline > 99 ? '99+' : channelOnline}
         </div>
         <div className="flex w-full flex-1 flex-col items-center gap-2 overflow-y-auto px-1">
           {servers.map((server) => {

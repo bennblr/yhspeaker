@@ -1324,7 +1324,7 @@ export function Sidebar({
   return (
     <aside
       className={cn(
-        'relative flex shrink-0 flex-col border-r border-line bg-panel',
+        'relative flex flex-col border-r border-line bg-panel max-md:min-w-0 max-md:flex-1 md:shrink-0',
         sidebarDensity === 'compact' && 'sidebar-compact',
         resizeWidth !== null && 'select-none',
       )}
@@ -1391,6 +1391,17 @@ export function Sidebar({
             aria-label="Скрыть сайдбар"
           >
             <PanelLeftClose className="h-4 w-4" />
+          </button>
+        )}
+        {onNavigate && (
+          <button
+            type="button"
+            className="icon-btn inline-flex h-8 w-8 shrink-0 md:hidden"
+            onClick={onNavigate}
+            title="Закрыть список каналов"
+            aria-label="Закрыть список каналов"
+          >
+            <X className="h-4 w-4" />
           </button>
         )}
       </div>

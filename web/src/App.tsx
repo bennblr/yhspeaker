@@ -1337,7 +1337,7 @@ export function App() {
       <div className="flex h-full min-h-0 overflow-hidden bg-bg">
       {sidebarOpen && (
         <button
-          className="fixed inset-0 z-30 cursor-default bg-black/60 backdrop-blur-sm md:hidden"
+          className="fixed inset-0 z-40 cursor-default bg-black/60 backdrop-blur-sm md:hidden"
           onClick={() => setSidebarOpen(false)}
           aria-label="Закрыть меню"
         />
@@ -1345,7 +1345,7 @@ export function App() {
 
       <div
         className={cn(
-          'fixed inset-y-0 left-0 z-40 flex transition-transform duration-200 md:static md:z-auto md:translate-x-0',
+          'fixed inset-y-0 left-0 z-50 flex max-md:w-[88vw] max-md:max-w-[380px] transition-transform duration-200 md:static md:z-auto md:translate-x-0',
           sidebarOpen ? 'translate-x-0' : '-translate-x-full',
           sidebarHidden && 'md:hidden',
         )}
