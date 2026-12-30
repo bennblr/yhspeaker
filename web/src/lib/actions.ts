@@ -16,6 +16,7 @@ import {
   type NotificationPrefs,
   type OnlineUser,
   type PingResult,
+  type UserStatus,
 } from '@tsds/shared';
 
 type AppSnapshot = ReturnType<typeof useApp.getState>;
@@ -34,6 +35,43 @@ export function broadcastGroupsNow(state: AppSnapshot = useApp.getState()): Broa
 
 export function toast(type: 'ok' | 'error' | 'info', text: string): void {
   useApp.getState().pushToast(type, text);
+}
+
+export function saveStatus(input: {
+  emoji: string;
+  text: string;
+  expiresAt?: number | null;
+}): Promise<{ ok: boolean; error?: string }> {
+  return new Promise((resolve) => {
+    const socket = getSocket();
+    if (!socket?.connected) {
+      const error = 'Нет соединения с сервером';
+      toast('error', error);
+      resolve({ ok: false, error });
+      return;
+    }
+    socket.emit(
+      'status:set',
+      {
+        emoji: input.emoji.trim(),
+        text: input.text.replace(/\s+/g, ' ').trim(),
+        expiresAt: input.expiresAt ?? null,
+      },
+      (result) => {
+        if (!result.ok) {
+          const error = result.error ?? 'Не удалось сохранить статус';
+          toast('error', error);
+          resolve({ ok: false, error });
+          return;
+        }
+        const state = useApp.getState();
+        if (state.me) {
+          state.setMe({ ...state.me, status: result.status as UserStatus | undefined });
+        }
+        resolve({ ok: true });
+      },
+    );
+  });
 }
 
 export function loginWithToken(token: string): void {

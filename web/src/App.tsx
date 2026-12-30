@@ -1,5 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, Lock, Menu, Radio, RefreshCw, ShieldCheck, WifiOff } from 'lucide-react';
+import {
+  Hash,
+  Loader2,
+  Lock,
+  Menu,
+  MessageCircle,
+  Radio,
+  RefreshCw,
+  Search,
+  Settings,
+  ShieldCheck,
+  WifiOff,
+} from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
 import { Sidebar } from './components/Sidebar';
 import { ServerRail } from './components/ServerRail';
@@ -14,6 +26,8 @@ import { ScreenViewer } from './components/ScreenViewer';
 import { ScreenSharePicker } from './components/ScreenSharePicker';
 import { Toasts } from './components/Toasts';
 import { CredentialsDialog } from './components/CredentialsDialog';
+import { CommandPalette } from './components/CommandPalette';
+import { MentionsModal } from './components/MentionsModal';
 import { DesktopTitleBar } from './components/DesktopTitleBar';
 import { api, type PublicServerConfig } from './lib/api';
 import { useApp } from './lib/store';
@@ -32,6 +46,7 @@ import {
   logout,
   markDmRead,
   openDirectChat,
+  openDmScreen,
   refreshDmConversations,
   releaseBroadcastHolds,
   selectChannel,
@@ -186,6 +201,10 @@ export function App() {
   const activeChannelId = useApp((state) => state.activeChannelId);
   const dmPeer = useApp((state) => state.dmPeer);
   const dmOpen = useApp((state) => state.dmOpen);
+  const dmUnread = useApp((state) => state.dmUnread);
+  const mentionUnread = useApp((state) => state.mentionUnread);
+  const dmUnreadTotal = Object.values(dmUnread).reduce((sum, value) => sum + value, 0);
+  const mentionsTotal = Object.values(mentionUnread).reduce((sum, value) => sum + value, 0);
   const unlockedChannels = useApp((state) => state.unlockedChannels);
   const settings = useApp((state) => state.settings);
   const voiceChannelId = useApp((state) => state.voice.channelId);
@@ -255,6 +274,8 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [mentionsOpen, setMentionsOpen] = useState(false);
   const [globalHotkeys, setGlobalHotkeys] = useState(Boolean(desktop));
 
   // Общая сессия между поддоменами: если в localStorage токена нет,
@@ -684,8 +705,26 @@ export function App() {
       setSettingsOpen(false);
       setAdminOpen(false);
       setSidebarOpen(false);
+      setPaletteOpen(false);
+      setMentionsOpen(false);
     }
   }, [me]);
+
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      const searchShortcut =
+        (event.ctrlKey || event.metaKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        (event.code === 'KeyF' || event.key.toLowerCase() === 'f');
+      if (!searchShortcut) return;
+      event.preventDefault();
+      if (!useApp.getState().me) return;
+      setPaletteOpen((open) => !open);
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, []);
 
   useEffect(() => {
     if (settings.mode === 'voice' || !voiceChannelId) return;
@@ -1266,6 +1305,8 @@ export function App() {
         <Sidebar
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenAdmin={() => setAdminOpen(true)}
+          onOpenSearch={() => setPaletteOpen(true)}
+          onOpenMentions={() => setMentionsOpen(true)}
           onNavigate={() => setSidebarOpen(false)}
         />
       </div>
@@ -1280,14 +1321,32 @@ export function App() {
             <Menu className="h-5 w-5" />
           </button>
           <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-semibold text-slate-100">
-              {dmPeer?.displayName ??
-                (dmOpen ? 'Личные чаты' : (activeChannel?.name ?? workspaceName ?? serverName))}
+            <div className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-slate-100">
+              {!dmOpen && activeChannel?.private && (
+                <Lock className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+              )}
+              <span className="truncate">
+                {dmPeer?.displayName ??
+                  (dmOpen ? 'Личные чаты' : (activeChannel?.name ?? workspaceName ?? serverName))}
+              </span>
             </div>
             <div className="truncate text-[10px] uppercase tracking-wider text-muted">
-              {dmOpen ? 'Личные чаты' : (workspaceName ?? serverName)}
+              {dmOpen
+                ? 'Личные чаты'
+                : activeChannel?.private
+                  ? 'Закрытый канал'
+                  : (workspaceName ?? serverName)}
             </div>
           </div>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setPaletteOpen(true)}
+            aria-label="Поиск"
+            title="Поиск (Ctrl+F)"
+          >
+            <Search className="h-4 w-4" />
+          </button>
           <span
             className={cn(
               'h-2 w-2 rounded-full',
@@ -1364,8 +1423,69 @@ export function App() {
             )}
           </div>
         )}
+
+        <nav
+          aria-label="Основная навигация"
+          className="flex shrink-0 items-stretch border-t border-line bg-panel/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+        >
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(true)}
+            className={cn(
+              'relative flex flex-1 flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition',
+              !dmOpen ? 'text-accent' : 'text-muted',
+            )}
+          >
+            <Hash className="h-4 w-4" />
+            Каналы
+            {mentionsTotal > 0 && (
+              <span className="absolute right-[calc(50%-18px)] top-1.5 h-1.5 w-1.5 rounded-full bg-amber-400" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              openDmScreen();
+              setSidebarOpen(false);
+            }}
+            className={cn(
+              'relative flex flex-1 flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition',
+              dmOpen ? 'text-accent' : 'text-muted',
+            )}
+          >
+            <MessageCircle className="h-4 w-4" />
+            Личные
+            {dmUnreadTotal > 0 && (
+              <span className="absolute right-[calc(50%-22px)] top-0.5 rounded-full bg-accent px-1 text-[9px] font-bold leading-4 text-white">
+                {dmUnreadTotal > 9 ? '9+' : dmUnreadTotal}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            className="flex flex-1 flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium text-muted transition hover:text-slate-200"
+          >
+            <Search className="h-4 w-4" />
+            Поиск
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="flex flex-1 flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium text-muted transition hover:text-slate-200"
+          >
+            <Settings className="h-4 w-4" />
+            Настройки
+          </button>
+        </nav>
       </main>
 
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      <MentionsModal
+        open={mentionsOpen}
+        onClose={() => setMentionsOpen(false)}
+        onNavigate={() => setSidebarOpen(false)}
+      />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <AdminModal open={adminOpen} onClose={() => setAdminOpen(false)} />
       <ChannelPasswordModal />

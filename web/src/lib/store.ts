@@ -23,11 +23,14 @@ import {
   type ScreenQualityId,
 } from './screenShare';
 import {
+  SIDEBAR_DEFAULT_WIDTH,
+  clampSidebarWidth,
   defaultSidebarPrefs,
   loadSidebarPrefs,
   saveSidebarPrefs,
   type SidebarSection,
 } from './sidebarPrefs';
+import { isMentionedFor } from './mentions';
 
 export type ToastType = 'ok' | 'error' | 'info';
 
@@ -93,9 +96,11 @@ export interface AppState {
   // Всего сохранённых сообщений в канале: приходит с сервера, дальше считаем локально.
   messageCounts: Record<string, number>;
   unread: Record<string, number>;
-  // Личные настройки вида сайдбара: свёрнутые разделы и порядок каналов.
+  mentionUnread: Record<string, number>;
+  // Личные настройки вида сайдбара: свёрнутые разделы, порядок и ширина.
   sidebarCollapsed: Record<SidebarSection, boolean>;
   channelOrder: string[];
+  sidebarWidth: number;
   // Личные чаты: сообщения по идентификатору собеседника и список переписок.
   dmMessages: Record<string, DirectMessage[]>;
   dmConversations: DmConversation[];
@@ -137,6 +142,9 @@ export interface AppState {
   removeMessage: (channelId: string, messageId: string) => void;
   toggleSidebarSection: (section: SidebarSection) => void;
   moveChannel: (sourceId: string, targetId: string, after: boolean) => void;
+  setSidebarWidth: (width: number) => void;
+  clearMentions: (channelId: string) => void;
+  clearAllMentions: () => void;
   setDmConversations: (conversations: DmConversation[]) => void;
   setDmMessages: (peerId: string, messages: DirectMessage[]) => void;
   setDmPeer: (peer: DmParticipant | null) => void;
@@ -237,8 +245,10 @@ export const useApp = create<AppState>((set, get) => ({
   messages: {},
   messageCounts: {},
   unread: {},
+  mentionUnread: {},
   sidebarCollapsed: defaultSidebarPrefs().collapsed,
   channelOrder: [],
+  sidebarWidth: SIDEBAR_DEFAULT_WIDTH,
   dmMessages: {},
   dmConversations: [],
   dmPeer: null,
@@ -315,9 +325,11 @@ export const useApp = create<AppState>((set, get) => ({
       notifications: { ...DEFAULT_NOTIFICATION_PREFS, ...(state.notifications ?? {}) },
       sidebarCollapsed: prefs.collapsed,
       channelOrder: prefs.order,
+      sidebarWidth: prefs.width,
       ...(serverChanged
         ? {
             unread: {},
+            mentionUnread: {},
             dmOpen: false,
             dmPeer: null,
             dmUnread: {},
@@ -362,8 +374,15 @@ export const useApp = create<AppState>((set, get) => ({
       Object.entries(state.unread).filter(([id]) => known.has(id)),
     );
     const channelOrder = state.channelOrder.filter((id) => known.has(id));
+    const mentionUnread = Object.fromEntries(
+      Object.entries(state.mentionUnread).filter(([id]) => known.has(id)),
+    );
     if (channelOrder.length !== state.channelOrder.length) {
-      saveSidebarPrefs(state.me?.id, { collapsed: state.sidebarCollapsed, order: channelOrder });
+      saveSidebarPrefs(state.me?.id, {
+        collapsed: state.sidebarCollapsed,
+        order: channelOrder,
+        width: state.sidebarWidth,
+      });
     }
     set({
       channels,
@@ -372,6 +391,7 @@ export const useApp = create<AppState>((set, get) => ({
       messageCounts,
       messages,
       unread,
+      mentionUnread,
       channelOrder,
     });
   },
@@ -391,6 +411,7 @@ export const useApp = create<AppState>((set, get) => ({
     set((state) => ({
       activeChannelId: channelId,
       unread: { ...state.unread, [channelId]: 0 },
+      mentionUnread: { ...state.mentionUnread, [channelId]: 0 },
       dmPeer: null,
       dmOpen: false,
     }));
@@ -425,6 +446,10 @@ export const useApp = create<AppState>((set, get) => ({
     if (list.some((item) => item.id === message.id)) return;
     const next = [...list, message].slice(-300);
     const isActive = state.activeChannelId === message.channelId;
+    const mentionsMe =
+      !isActive &&
+      message.userId !== state.me?.id &&
+      isMentionedFor(message.text, state.me);
     set({
       messages: { ...state.messages, [message.channelId]: next },
       messageCounts: {
@@ -434,6 +459,12 @@ export const useApp = create<AppState>((set, get) => ({
       unread: isActive
         ? state.unread
         : { ...state.unread, [message.channelId]: (state.unread[message.channelId] ?? 0) + 1 },
+      mentionUnread: mentionsMe
+        ? {
+            ...state.mentionUnread,
+            [message.channelId]: (state.mentionUnread[message.channelId] ?? 0) + 1,
+          }
+        : state.mentionUnread,
     });
   },
 
@@ -464,7 +495,11 @@ export const useApp = create<AppState>((set, get) => ({
       ...state.sidebarCollapsed,
       [section]: !state.sidebarCollapsed[section],
     };
-    saveSidebarPrefs(state.me?.id, { collapsed: sidebarCollapsed, order: state.channelOrder });
+    saveSidebarPrefs(state.me?.id, {
+      collapsed: sidebarCollapsed,
+      order: state.channelOrder,
+      width: state.sidebarWidth,
+    });
     set({ sidebarCollapsed });
   },
 
@@ -481,9 +516,33 @@ export const useApp = create<AppState>((set, get) => ({
     const to = ids.indexOf(targetId);
     if (to === -1) return;
     ids.splice(after ? to + 1 : to, 0, sourceId);
-    saveSidebarPrefs(state.me?.id, { collapsed: state.sidebarCollapsed, order: ids });
+    saveSidebarPrefs(state.me?.id, {
+      collapsed: state.sidebarCollapsed,
+      order: ids,
+      width: state.sidebarWidth,
+    });
     set({ channelOrder: ids });
   },
+
+  setSidebarWidth: (width) => {
+    const state = get();
+    const next = clampSidebarWidth(width);
+    if (next === state.sidebarWidth) return;
+    saveSidebarPrefs(state.me?.id, {
+      collapsed: state.sidebarCollapsed,
+      order: state.channelOrder,
+      width: next,
+    });
+    set({ sidebarWidth: next });
+  },
+
+  clearMentions: (channelId) => {
+    const state = get();
+    if (!state.mentionUnread[channelId]) return;
+    set({ mentionUnread: { ...state.mentionUnread, [channelId]: 0 } });
+  },
+
+  clearAllMentions: () => set({ mentionUnread: {} }),
 
   setDmConversations: (dmConversations) => {
     set((state) => {
@@ -658,8 +717,10 @@ export const useApp = create<AppState>((set, get) => ({
       messages: {},
       messageCounts: {},
       unread: {},
+      mentionUnread: {},
       sidebarCollapsed: defaultSidebarPrefs().collapsed,
       channelOrder: [],
+      sidebarWidth: SIDEBAR_DEFAULT_WIDTH,
       dmMessages: {},
       dmConversations: [],
       dmPeer: null,

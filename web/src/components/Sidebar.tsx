@@ -15,6 +15,8 @@ import {
   Shield,
   ShieldCheck,
   SlidersHorizontal,
+  AtSign,
+  Search,
   Users,
   Volume2,
   VolumeX,
@@ -37,6 +39,7 @@ import {
 } from '../lib/actions';
 import { primaryRole, roleLabel } from '../lib/roles';
 import { statusLabel } from '../lib/status';
+import { SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, clampSidebarWidth } from '../lib/sidebarPrefs';
 
 interface DragState {
   user: OnlineUser | null;
@@ -289,6 +292,7 @@ function ChannelRow({
   users,
   speaking,
   unread,
+  mentions,
   messageCount,
   connected,
   active,
@@ -300,6 +304,7 @@ function ChannelRow({
   users: OnlineUser[];
   speaking: Set<string>;
   unread: number;
+  mentions: number;
   messageCount: number;
   connected: boolean;
   active: boolean;
@@ -410,6 +415,14 @@ function ChannelRow({
               {messageCount > 999 ? '999+' : messageCount}
             </span>
           )}
+          {mentions > 0 && (
+            <span
+              className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300"
+              title={`Упоминаний: ${mentions}`}
+            >
+              @{mentions > 9 ? '9+' : mentions}
+            </span>
+          )}
           {channel.type === 'text' && unread > 0 && (
             <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-bold text-white">
               {unread > 99 ? '99+' : unread}
@@ -494,10 +507,14 @@ function SectionTitle({
 export function Sidebar({
   onOpenSettings,
   onOpenAdmin,
+  onOpenSearch,
+  onOpenMentions,
   onNavigate,
 }: {
   onOpenSettings: () => void;
   onOpenAdmin: () => void;
+  onOpenSearch: () => void;
+  onOpenMentions: () => void;
   onNavigate?: () => void;
 }) {
   const me = useApp((state) => state.me);
@@ -509,6 +526,9 @@ export function Sidebar({
   const serverKind = useApp((state) => state.serverKind);
   const activeChannelId = useApp((state) => state.activeChannelId);
   const unread = useApp((state) => state.unread);
+  const mentionUnread = useApp((state) => state.mentionUnread);
+  const sidebarWidth = useApp((state) => state.sidebarWidth);
+  const setSidebarWidth = useApp((state) => state.setSidebarWidth);
   const messageCounts = useApp((state) => state.messageCounts);
   const sidebarCollapsed = useApp((state) => state.sidebarCollapsed);
   const channelOrder = useApp((state) => state.channelOrder);
@@ -545,6 +565,9 @@ export function Sidebar({
     null,
   );
   const [channelDrop, setChannelDrop] = useState<{ id: string; after: boolean } | null>(null);
+  const [resizeWidth, setResizeWidth] = useState<number | null>(null);
+  const mentionsTotal = Object.values(mentionUnread).reduce((sum, value) => sum + value, 0);
+  const currentWidth = resizeWidth ?? sidebarWidth;
   const dragState = useMemo<DragState>(
     () => ({
       user: dragUser,
@@ -611,6 +634,39 @@ export function Sidebar({
     [dragChannel, channelDrop, moveChannel],
   );
 
+  function startResize(event: React.PointerEvent<HTMLDivElement>): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = sidebarWidth;
+    const body = document.body;
+    const previousCursor = body.style.cursor;
+    const previousSelect = body.style.userSelect;
+    body.style.cursor = 'col-resize';
+    body.style.userSelect = 'none';
+    const nextWidth = (clientX: number) => clampSidebarWidth(startWidth + clientX - startX);
+    const move = (moveEvent: PointerEvent) => setResizeWidth(nextWidth(moveEvent.clientX));
+    const cleanup = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', cancel);
+      body.style.cursor = previousCursor;
+      body.style.userSelect = previousSelect;
+    };
+    const finish = (upEvent: PointerEvent) => {
+      cleanup();
+      setResizeWidth(null);
+      setSidebarWidth(nextWidth(upEvent.clientX));
+    };
+    const cancel = () => {
+      cleanup();
+      setResizeWidth(null);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', cancel);
+  }
+
   function handleChannel(channel: Channel) {
     if (!isWorkServer && channel.type === 'voice' && voiceChannelId !== channel.id) {
       void joinVoice(channel.id);
@@ -621,7 +677,13 @@ export function Sidebar({
   }
 
   return (
-    <aside className="flex w-[272px] shrink-0 flex-col border-r border-line bg-panel">
+    <aside
+      className={cn(
+        'relative flex shrink-0 flex-col border-r border-line bg-panel',
+        resizeWidth !== null && 'select-none',
+      )}
+      style={{ width: currentWidth, maxWidth: 'calc(100vw - 68px)' }}
+    >
       <div className="flex h-16 items-center gap-3 border-b border-line px-4">
         <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-accent to-accent2 shadow-glow">
           <Radio className="h-5 w-5 text-white" />
@@ -680,11 +742,43 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => {
+            onOpenSearch();
+            onNavigate?.();
+          }}
+          className="sidebar-item mt-2 w-full"
+          title="Поиск по каналам, людям и сообщениям (Ctrl+F)"
+        >
+          <Search className="h-4 w-4 shrink-0" />
+          <span className="min-w-0 flex-1 truncate text-left">Поиск</span>
+          <kbd className="hidden shrink-0 rounded border border-line bg-panel2 px-1.5 py-0.5 text-[9px] font-semibold text-muted sm:inline">
+            Ctrl F
+          </kbd>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            onOpenMentions();
+            onNavigate?.();
+          }}
+          className="sidebar-item mb-1 mt-0.5 w-full"
+          title="Сообщения с упоминанием вас"
+        >
+          <AtSign className="h-4 w-4 shrink-0" />
+          <span className="min-w-0 flex-1 truncate text-left">Упоминания</span>
+          {mentionsTotal > 0 && (
+            <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-300">
+              {mentionsTotal > 99 ? '99+' : mentionsTotal}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
             openDmScreen();
             onNavigate?.();
           }}
           className={cn(
-            'sidebar-item mb-1 mt-2 w-full',
+            'sidebar-item mb-1 mt-0.5 w-full',
             dmOpen && 'sidebar-item-active',
           )}
           title="Личные чаты"
@@ -718,6 +812,7 @@ export function Sidebar({
                       users={inChannel}
                       speaking={speakingSet}
                       unread={0}
+                      mentions={0}
                       messageCount={0}
                       connected={voiceChannelId === channel.id}
                       active={!dmOpen && activeChannelId === channel.id}
@@ -751,6 +846,7 @@ export function Sidebar({
                   users={inConference}
                   speaking={speakingSet}
                   unread={unread[channel.id] ?? 0}
+                  mentions={mentionUnread[channel.id] ?? 0}
                   messageCount={messageCounts[channel.id] ?? 0}
                   connected={isWorkServer && voiceChannelId === channel.id}
                   active={!dmOpen && activeChannelId === channel.id}
@@ -779,6 +875,36 @@ export function Sidebar({
         onClose={() => setOnlineOpen(false)}
         onNavigate={onNavigate}
       />
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Изменить ширину списка каналов"
+        aria-valuemin={SIDEBAR_MIN_WIDTH}
+        aria-valuemax={SIDEBAR_MAX_WIDTH}
+        aria-valuenow={Math.round(currentWidth)}
+        tabIndex={0}
+        onPointerDown={startResize}
+        onDoubleClick={() => setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowLeft') {
+            event.preventDefault();
+            setSidebarWidth(currentWidth - 16);
+          } else if (event.key === 'ArrowRight') {
+            event.preventDefault();
+            setSidebarWidth(currentWidth + 16);
+          } else if (event.key === 'Home') {
+            event.preventDefault();
+            setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
+          }
+        }}
+        title="Потяните, чтобы изменить ширину · двойной клик — вернуть по умолчанию"
+        className={cn(
+          'group absolute -right-[3px] top-0 bottom-0 z-20 hidden w-[6px] cursor-col-resize touch-none outline-none md:block',
+          resizeWidth !== null && 'bg-accent/20',
+        )}
+      >
+        <span className="pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-transparent transition group-hover:bg-accent/60 group-focus-visible:bg-accent/60" />
+      </div>
     </aside>
   );
 }

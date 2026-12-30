@@ -82,6 +82,18 @@ export function ChannelView({ channel }: { channel: Channel }) {
   const conferenceActive = isWorkChat && inChannel.length > 0;
   const Icon = channel.private ? Lock : isWorkChat ? Headphones : isVoice ? Volume2 : Hash;
   const [chatExpanded, setChatExpanded] = useState(false);
+  const privateMembers = channel.memberIds?.length ?? 0;
+  const headerSubtitle = channel.private
+    ? `Закрытый ${isVoice ? 'голосовой канал' : isWorkChat ? 'чат' : 'канал'} · участников: ${privateMembers}${connected ? ' · вы подключены' : ''}`
+    : isVoice
+      ? connected
+        ? `Голос подключён · ${inChannel.length} в канале`
+        : `${inChannel.length} в канале`
+      : isWorkChat
+        ? connected || conferenceActive
+          ? `Конференция · участников: ${inChannel.length}`
+          : 'Чат · голос включается только по кнопке'
+        : 'Текстовый канал';
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-[#0b0e14]">
@@ -91,18 +103,16 @@ export function ChannelView({ channel }: { channel: Channel }) {
             <Icon className="h-4 w-4" />
           </span>
           <div className="min-w-0">
-            <h1 className="truncate text-sm font-semibold text-slate-100">{channel.name}</h1>
-            <p className="truncate text-[11px] text-muted">
-              {isVoice
-                ? connected
-                  ? `Голос подключён · ${inChannel.length} в канале`
-                  : `${inChannel.length} в канале`
-                : isWorkChat
-                  ? connected || conferenceActive
-                    ? `Конференция · участников: ${inChannel.length}`
-                    : 'Чат · голос включается только по кнопке'
-                  : 'Текстовый канал'}
-            </p>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <h1 className="truncate text-sm font-semibold text-slate-100">{channel.name}</h1>
+              {channel.private && (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-400/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
+                  <Lock className="h-2.5 w-2.5" />
+                  Закрытый
+                </span>
+              )}
+            </div>
+            <p className="truncate text-[11px] text-muted">{headerSubtitle}</p>
           </div>
         </div>
 

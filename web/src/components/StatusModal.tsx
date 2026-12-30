@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Clock } from 'lucide-react';
-import { MAX_STATUS_TEXT, type UserStatus } from '@tsds/shared';
+import { MAX_STATUS_TEXT } from '@tsds/shared';
 import { Modal } from './Modal';
 import { useApp } from '../lib/store';
-import { getSocket } from '../lib/socket';
-import { toast } from '../lib/actions';
+import { saveStatus } from '../lib/actions';
 import {
   STATUS_DURATIONS,
   STATUS_EMOJIS,
@@ -34,34 +33,16 @@ export function StatusModal({ open, onClose }: { open: boolean; onClose: () => v
   }, [open]);
 
   function save(nextEmoji: string, nextText: string, nextDuration: StatusDuration): void {
-    const socket = getSocket();
-    if (!socket?.connected) {
-      toast('error', 'Нет соединения с сервером');
-      return;
-    }
-    const cleanEmoji = nextEmoji.trim();
-    const cleanText = nextText.replace(/\s+/g, ' ').trim();
+    if (saving) return;
     setSaving(true);
-    socket.emit(
-      'status:set',
-      {
-        emoji: cleanEmoji,
-        text: cleanText,
-        expiresAt: expiresAtFor(nextDuration) ?? null,
-      },
-      (result) => {
-        setSaving(false);
-        if (!result.ok) {
-          toast('error', result.error ?? 'Не удалось сохранить статус');
-          return;
-        }
-        const state = useApp.getState();
-        if (state.me) {
-          state.setMe({ ...state.me, status: result.status as UserStatus | undefined });
-        }
-        onClose();
-      },
-    );
+    void saveStatus({
+      emoji: nextEmoji,
+      text: nextText,
+      expiresAt: expiresAtFor(nextDuration) ?? null,
+    }).then((result) => {
+      setSaving(false);
+      if (result.ok) onClose();
+    });
   }
 
   function saveCustom(): void {

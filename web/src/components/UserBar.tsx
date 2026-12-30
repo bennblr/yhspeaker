@@ -13,6 +13,7 @@ import {
 import { Avatar } from './Avatar';
 import { LabelBadge } from './LabelBadge';
 import { StatusAvatarBadge } from './StatusBadge';
+import { QuickStatusMenu } from './QuickStatusMenu';
 import { StatusModal } from './StatusModal';
 import { isSelfMicMuted, useApp } from '../lib/store';
 import { cn } from '../lib/utils';
@@ -70,6 +71,7 @@ export function UserBar({
   const micMuted = useApp((state) => isSelfMicMuted(state));
   const connection = useApp((state) => state.connection);
   const isStaff = useIsStaff();
+  const [menuOpen, setMenuOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
   const status = useActiveStatus(me?.status);
 
@@ -81,12 +83,17 @@ export function UserBar({
 
   return (
     <>
-    <div className="flex min-w-0 items-center gap-1 border-t border-line bg-[#0d1017] px-2 py-2">
+    <div
+      data-quick-status-root
+      className="relative flex min-w-0 items-center gap-1 border-t border-line bg-[#0d1017] px-2 py-2"
+    >
       <button
         type="button"
-        onClick={() => setStatusOpen(true)}
+        onClick={() => setMenuOpen((value) => !value)}
         className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-0.5 py-0.5 text-left transition hover:bg-white/[0.04]"
-        title="Изменить статус"
+        title="Статус"
+        aria-expanded={menuOpen}
+        aria-haspopup="menu"
       >
       <div className="relative shrink-0">
         <Avatar id={me.id} name={me.displayName} size="sm" speaking={voice.pttActive} />
@@ -181,6 +188,14 @@ export function UserBar({
           <Power className="h-4 w-4" />
         </TipButton>
       </div>
+      <QuickStatusMenu
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        onCustomize={() => {
+          setMenuOpen(false);
+          setStatusOpen(true);
+        }}
+      />
     </div>
     <StatusModal open={statusOpen} onClose={() => setStatusOpen(false)} />
     </>

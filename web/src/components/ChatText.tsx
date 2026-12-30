@@ -3,7 +3,32 @@ import { ExternalLink, Play, X } from 'lucide-react';
 import { isImageUrl, splitChatText, youtubeVideoId } from '../lib/chatMedia';
 import { cn } from '../lib/utils';
 
-export function ChatText({ text, className }: { text: string; className?: string }) {
+const MENTION_RE = /(^|[^\p{L}\p{N}_])(@[\p{L}\p{N}_](?:[\p{L}\p{N}_.-]*[\p{L}\p{N}_])?)/gu;
+
+function splitMentions(text: string): { text: string; mention: boolean }[] {
+  const parts: { text: string; mention: boolean }[] = [];
+  let last = 0;
+  MENTION_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MENTION_RE.exec(text)) !== null) {
+    const start = match.index + match[1].length;
+    if (start > last) parts.push({ text: text.slice(last, start), mention: false });
+    parts.push({ text: match[2], mention: true });
+    last = start + match[2].length;
+  }
+  if (last < text.length) parts.push({ text: text.slice(last), mention: false });
+  return parts;
+}
+
+export function ChatText({
+  text,
+  className,
+  mentionClassName,
+}: {
+  text: string;
+  className?: string;
+  mentionClassName?: string;
+}) {
   return (
     <div
       className={cn(
@@ -12,7 +37,23 @@ export function ChatText({ text, className }: { text: string; className?: string
       )}
     >
       {splitChatText(text).map((token, index) => {
-        if (token.type === 'text') return <span key={index}>{token.text}</span>;
+        if (token.type === 'text') {
+          return splitMentions(token.text).map((part, partIndex) =>
+            part.mention ? (
+              <span
+                key={`${index}-${partIndex}`}
+                className={cn(
+                  'rounded bg-accent/20 px-0.5 font-medium text-accent',
+                  mentionClassName,
+                )}
+              >
+                {part.text}
+              </span>
+            ) : (
+              <span key={`${index}-${partIndex}`}>{part.text}</span>
+            ),
+          );
+        }
         const videoId = youtubeVideoId(token.href);
         if (videoId) return <YouTubePreview key={index} href={token.href} videoId={videoId} />;
         if (isImageUrl(token.href)) return <ImagePreview key={index} href={token.href} label={token.text} />;

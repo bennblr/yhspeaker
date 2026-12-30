@@ -12,6 +12,7 @@ import {
   loadDmHistory,
   sendDirectMessage,
 } from '../lib/actions';
+import { loadDraft, saveDraft, clearDraft } from '../lib/drafts';
 import { cn, formatDate, formatTime } from '../lib/utils';
 
 function sameDay(a: number, b: number): boolean {
@@ -21,18 +22,22 @@ function sameDay(a: number, b: number): boolean {
 const GROUP_GAP = 5 * 60 * 1000;
 const EMPTY_MESSAGES: DirectMessage[] = [];
 
+function draftKey(peerId: string): string {
+  return `la2speak.draft.dm.${peerId}`;
+}
+
 export function DirectChat({ peer }: { peer: DmParticipant }) {
   const messages = useApp((state) => state.dmMessages[peer.id] ?? EMPTY_MESSAGES);
   const me = useApp((state) => state.me);
   const livePeer = useApp((state) => state.users.find((user) => user.id === peer.id));
   const status = livePeer ? livePeer.status : peer.status;
-  const [text, setText] = useState('');
+  const [text, setText] = useState(() => loadDraft(draftKey(peer.id)));
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const stickToBottom = useRef(true);
 
   useEffect(() => {
-    setText('');
+    setText(loadDraft(draftKey(peer.id)));
     stickToBottom.current = true;
     loadDmHistory(peer.id);
     requestAnimationFrame(() => {
@@ -59,6 +64,7 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
     if (!value) return;
     sendDirectMessage(peer.id, value);
     setText('');
+    clearDraft(draftKey(peer.id));
     stickToBottom.current = true;
     requestAnimationFrame(() => inputRef.current?.focus());
   }
@@ -137,7 +143,7 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
                 next.ts - message.ts >= GROUP_GAP;
               const own = message.from.id === me?.id;
               return (
-                <div key={message.id}>
+                <div key={message.id} data-dm-message-id={message.id}>
                   {newDay && (
                     <div className="my-4 flex justify-center">
                       <span className="rounded-full bg-black/30 px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
@@ -197,6 +203,7 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
                         <ChatText
                           text={message.text}
                           className={cn('min-w-0', own ? 'text-white' : 'text-slate-200')}
+                          mentionClassName={own ? 'bg-white/20 text-white' : undefined}
                         />
                         <span
                           className={cn(
@@ -221,7 +228,11 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
           <textarea
             ref={inputRef}
             value={text}
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => {
+              const value = event.target.value;
+              setText(value);
+              saveDraft(draftKey(peer.id), value);
+            }}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault();
