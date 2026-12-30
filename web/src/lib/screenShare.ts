@@ -1,4 +1,4 @@
-export type ScreenQualityId = 'sd' | 'hd' | 'fhd' | 'fhd60';
+export type ScreenQualityId = 'sd' | 'hd' | 'fhd' | 'qhd' | 'fhd60';
 
 export interface ScreenQualityPreset {
   id: ScreenQualityId;
@@ -43,6 +43,16 @@ export const SCREEN_QUALITIES: ScreenQualityPreset[] = [
     startBitrate: 1200,
   },
   {
+    id: 'qhd',
+    label: '1440p',
+    hint: 'Для 2K и ultrawide',
+    width: 2560,
+    height: 1440,
+    fps: 30,
+    maxBitrate: 6_000_000,
+    startBitrate: 2500,
+  },
+  {
     id: 'fhd60',
     label: '1080p 60',
     hint: 'Плавно для игр и видео',
@@ -73,8 +83,21 @@ export function screenQualityPreset(id: ScreenQualityId | string | undefined): S
 
 export function screenVideoConstraints(preset: ScreenQualityPreset): MediaTrackConstraints {
   return {
-    width: { ideal: preset.width, max: preset.width },
     height: { ideal: preset.height, max: preset.height },
     frameRate: { ideal: preset.fps, max: preset.fps },
+  };
+}
+
+export function screenBitrateForTrack(
+  preset: ScreenQualityPreset,
+  settings?: MediaTrackSettings,
+): { maxBitrate: number; startBitrate: number } {
+  const width = settings?.width ?? 0;
+  const height = settings?.height ?? 0;
+  const aspectScale =
+    width > 0 && height > 0 ? Math.min(1.5, Math.max(1, width / height / (16 / 9))) : 1;
+  return {
+    maxBitrate: Math.round(preset.maxBitrate * aspectScale),
+    startBitrate: Math.round(preset.startBitrate * aspectScale),
   };
 }

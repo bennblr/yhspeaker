@@ -293,7 +293,7 @@ export function ScreenSharePicker() {
                 <Gauge className="h-3.5 w-3.5" />
                 Качество стрима
               </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                 {SCREEN_QUALITIES.map((preset) => {
                   const active = quality === preset.id;
                   return (

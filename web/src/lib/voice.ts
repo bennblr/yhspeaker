@@ -7,6 +7,7 @@ import { playSound } from './sounds';
 import { desktop } from './desktop';
 import { captureWindowAudio, type WindowAudioCapture } from './windowAudio';
 import {
+  screenBitrateForTrack,
   screenQualityPreset,
   screenVideoConstraints,
   type ScreenAudioMode,
@@ -1047,6 +1048,7 @@ export class VoiceEngine {
       const track = stream.getVideoTracks()[0];
       if (!track) throw new Error('no video track');
       await track.applyConstraints(screenVideoConstraints(quality)).catch(() => undefined);
+      const bitrate = screenBitrateForTrack(quality, track.getSettings());
       patchVoice({
         screenAudioAvailable: false,
         screenAudioEnabled: false,
@@ -1060,11 +1062,11 @@ export class VoiceEngine {
 
       const producer = await this.sendTransport.produce({
         track,
-        encodings: [{ maxBitrate: quality.maxBitrate }],
+        encodings: [{ maxBitrate: bitrate.maxBitrate }],
         codecOptions: {
-          videoGoogleStartBitrate: quality.startBitrate,
-          videoGoogleMaxBitrate: quality.maxBitrate,
-          videoGoogleMinBitrate: Math.max(150, Math.round(quality.startBitrate / 2)),
+          videoGoogleStartBitrate: bitrate.startBitrate,
+          videoGoogleMaxBitrate: bitrate.maxBitrate,
+          videoGoogleMinBitrate: Math.max(150, Math.round(bitrate.startBitrate / 2)),
         },
         appData: { source: 'screen' },
       });
@@ -1250,9 +1252,10 @@ export class VoiceEngine {
     }
     const producer = this.screenProducer;
     if (producer && !producer.closed) {
+      const bitrate = screenBitrateForTrack(preset, track?.getSettings());
       void producer
         .setRtpEncodingParameters({
-          maxBitrate: preset.maxBitrate,
+          maxBitrate: bitrate.maxBitrate,
           maxFramerate: preset.fps,
         })
         .catch((error) => console.warn('[voice] screen quality bitrate failed', error));
