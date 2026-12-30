@@ -5,6 +5,7 @@ import {
   Download,
   Hash,
   Headphones,
+  Lock,
   LogOut,
   PhoneCall,
   Users,
@@ -79,7 +80,7 @@ export function ChannelView({ channel }: { channel: Channel }) {
   const isVoice = channel.type === 'voice';
   const isWorkChat = serverKind === 'work' && channel.type === 'text';
   const conferenceActive = isWorkChat && inChannel.length > 0;
-  const Icon = isWorkChat ? Headphones : isVoice ? Volume2 : Hash;
+  const Icon = channel.private ? Lock : isWorkChat ? Headphones : isVoice ? Volume2 : Hash;
   const [chatExpanded, setChatExpanded] = useState(false);
 
   return (

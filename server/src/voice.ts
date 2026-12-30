@@ -235,7 +235,7 @@ export class VoiceManager {
       return { ok: false, error: 'Этот канал недоступен вам' };
     }
     const view = this.roleViewFor(channel.serverId, online);
-    if (!isChannelVisible(view, channel)) {
+    if (!isChannelVisible({ id: online.id, ...view }, channel)) {
       return { ok: false, error: 'Этот канал недоступен вам' };
     }
     if (

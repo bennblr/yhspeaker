@@ -72,6 +72,8 @@ export interface StoredChannel {
   type: ChannelType;
   guest?: boolean;
   passwordHash?: string;
+  private?: boolean;
+  memberIds?: string[];
   visibleRoles: BaseRole[];
   visibleRoleIds: string[];
   createdAt: number;
@@ -151,6 +153,8 @@ function serverSeedChannels(serverId: string, kind: ServerKind = 'gaming'): Stor
         serverId,
         name: 'Общий',
         type: 'text',
+        private: false,
+        memberIds: [],
         visibleRoles: [...BASE_ROLES],
         visibleRoleIds: [],
         createdAt: now,
@@ -158,8 +162,8 @@ function serverSeedChannels(serverId: string, kind: ServerKind = 'gaming'): Stor
     ];
   }
   return [
-    { id: crypto.randomUUID(), serverId, name: 'Общий', type: 'voice', visibleRoles: [...BASE_ROLES], visibleRoleIds: [], createdAt: now },
-    { id: crypto.randomUUID(), serverId, name: 'Общий чат', type: 'text', visibleRoles: [...BASE_ROLES], visibleRoleIds: [], createdAt: now },
+    { id: crypto.randomUUID(), serverId, name: 'Общий', type: 'voice', private: false, memberIds: [], visibleRoles: [...BASE_ROLES], visibleRoleIds: [], createdAt: now },
+    { id: crypto.randomUUID(), serverId, name: 'Общий чат', type: 'text', private: false, memberIds: [], visibleRoles: [...BASE_ROLES], visibleRoleIds: [], createdAt: now },
   ];
 }
 
@@ -385,6 +389,10 @@ export class Store {
           : ['member', 'moderator', 'admin'];
       }
       channel.visibleRoleIds ??= [];
+      channel.private = Boolean(channel.private);
+      channel.memberIds = Array.isArray(channel.memberIds)
+        ? channel.memberIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : [];
     }
     for (const role of this.data.roles) {
       role.serverId ??= fallbackServerId;
@@ -422,6 +430,8 @@ export class Store {
     const guest = channels.find((channel) => channel.guest);
     if (guest) {
       delete guest.passwordHash;
+      guest.private = false;
+      guest.memberIds = [];
       guest.visibleRoles = [...BASE_ROLES];
       guest.visibleRoleIds = [];
       return;
@@ -432,6 +442,8 @@ export class Store {
     if (existing) {
       existing.guest = true;
       delete existing.passwordHash;
+      existing.private = false;
+      existing.memberIds = [];
       existing.visibleRoles = [...BASE_ROLES];
       existing.visibleRoleIds = [];
       return;
@@ -442,6 +454,8 @@ export class Store {
       name: 'Гостевая',
       type: 'voice',
       guest: true,
+      private: false,
+      memberIds: [],
       visibleRoles: [...BASE_ROLES],
       visibleRoleIds: [],
       createdAt: Date.now(),
@@ -655,6 +669,10 @@ export class Store {
       if (group.serverId !== serverId) continue;
       group.memberIds = group.memberIds.filter((id) => id !== userId);
     }
+    for (const channel of this.data.channels) {
+      if (channel.serverId !== serverId) continue;
+      channel.memberIds = (channel.memberIds ?? []).filter((id) => id !== userId);
+    }
     const user = this.userById(userId);
     if (user?.lastServerId === serverId) delete user.lastServerId;
     this.saveNow();
@@ -851,6 +869,9 @@ export class Store {
     for (const group of this.data.broadcastGroups) {
       group.memberIds = group.memberIds.filter((memberId) => memberId !== id);
     }
+    for (const channel of this.data.channels) {
+      channel.memberIds = (channel.memberIds ?? []).filter((memberId) => memberId !== id);
+    }
     for (const key of Object.keys(this.data.directMessages ?? {})) {
       const [a, b] = key.split('|');
       if (a === id || b === id) delete this.data.directMessages[key];
@@ -1004,6 +1025,8 @@ export class Store {
       type: channel.type,
       guest: channel.guest,
       passwordProtected: Boolean(channel.passwordHash),
+      private: Boolean(channel.private),
+      memberIds: [...(channel.memberIds ?? [])],
       visibleRoles: [...channel.visibleRoles],
       visibleRoleIds: [...channel.visibleRoleIds],
       createdAt: channel.createdAt,
@@ -1035,13 +1058,20 @@ export class Store {
     name: string,
     type: ChannelType,
     passwordHash?: string,
-    visibility?: { visibleRoles?: BaseRole[]; visibleRoleIds?: string[] },
+    visibility?: {
+      visibleRoles?: BaseRole[];
+      visibleRoleIds?: string[];
+      private?: boolean;
+      memberIds?: string[];
+    },
   ): StoredChannel {
     const channel: StoredChannel = {
       id: crypto.randomUUID(),
       serverId,
       name: name.trim(),
       type,
+      private: Boolean(visibility?.private),
+      memberIds: [...(visibility?.memberIds ?? [])],
       visibleRoles: [...(visibility?.visibleRoles ?? BASE_ROLES)],
       visibleRoleIds: [...(visibility?.visibleRoleIds ?? [])],
       createdAt: Date.now(),
@@ -1057,6 +1087,8 @@ export class Store {
     patch: {
       name?: string;
       passwordHash?: string | null;
+      private?: boolean;
+      memberIds?: string[];
       visibleRoles?: BaseRole[];
       visibleRoleIds?: string[];
     },
@@ -1066,6 +1098,8 @@ export class Store {
     if (patch.name !== undefined) channel.name = patch.name.trim();
     if (patch.passwordHash === null) delete channel.passwordHash;
     else if (patch.passwordHash !== undefined) channel.passwordHash = patch.passwordHash;
+    if (patch.private !== undefined) channel.private = patch.private;
+    if (patch.memberIds !== undefined) channel.memberIds = [...patch.memberIds];
     if (patch.visibleRoles !== undefined) channel.visibleRoles = [...patch.visibleRoles];
     if (patch.visibleRoleIds !== undefined) channel.visibleRoleIds = [...patch.visibleRoleIds];
     this.saveNow();

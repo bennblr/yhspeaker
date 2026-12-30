@@ -355,11 +355,25 @@ export const useApp = create<AppState>((set, get) => ({
     const messageCounts = Object.fromEntries(
       Object.entries(state.messageCounts).filter(([id]) => known.has(id)),
     );
+    const messages = Object.fromEntries(
+      Object.entries(state.messages).filter(([id]) => known.has(id)),
+    );
+    const unread = Object.fromEntries(
+      Object.entries(state.unread).filter(([id]) => known.has(id)),
+    );
     const channelOrder = state.channelOrder.filter((id) => known.has(id));
     if (channelOrder.length !== state.channelOrder.length) {
       saveSidebarPrefs(state.me?.id, { collapsed: state.sidebarCollapsed, order: channelOrder });
     }
-    set({ channels, activeChannelId: active, unlockedChannels, messageCounts, channelOrder });
+    set({
+      channels,
+      activeChannelId: active,
+      unlockedChannels,
+      messageCounts,
+      messages,
+      unread,
+      channelOrder,
+    });
   },
 
   setBroadcastGroups: (broadcastGroups) => set({ broadcastGroups }),

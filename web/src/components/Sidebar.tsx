@@ -307,7 +307,7 @@ function ChannelRow({
   onClick: () => void;
   workChat?: boolean;
 }) {
-  const Icon = channel.type === 'voice' ? Volume2 : Hash;
+  const Icon = channel.private ? Lock : channel.type === 'voice' ? Volume2 : Hash;
   const conferenceChat = workChat && channel.type === 'text';
   const drag = useContext(DragContext);
   const acceptsDrop = Boolean(
@@ -354,7 +354,11 @@ function ChannelRow({
           onDragStart={(event) => channelDrag.start(event, channel)}
           onDragEnd={channelDrag.end}
           onClick={onClick}
-          title="Перетащите, чтобы изменить порядок"
+          title={
+            channel.private
+              ? 'Закрытый канал · перетащите, чтобы изменить порядок'
+              : 'Перетащите, чтобы изменить порядок'
+          }
           className={cn(
             'sidebar-item group',
             active && 'sidebar-item-active',

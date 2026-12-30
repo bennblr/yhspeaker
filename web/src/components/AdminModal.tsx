@@ -103,6 +103,8 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
   const [channelPassword, setChannelPassword] = useState('');
   const [removeChannelPassword, setRemoveChannelPassword] = useState(false);
   const [guestVisible, setGuestVisible] = useState(true);
+  const [channelPrivate, setChannelPrivate] = useState(false);
+  const [channelMembers, setChannelMembers] = useState<string[]>([]);
   const [editingChannelId, setEditingChannelId] = useState<string | null>(null);
   const [channelBusy, setChannelBusy] = useState(false);
   const [accounts, setAccounts] = useState<AdminUser[] | null>(null);
@@ -130,6 +132,7 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
   const canModerate = hasPermission(me, roles, 'moderate');
   const canInvite = hasPermission(me, roles, 'invite');
   const canSeeAccounts = canModerate || canRoles || canGroups;
+  const canLoadAccounts = canSeeAccounts || canChannels;
   const isAdmin = me?.role === 'admin';
   const isModerator = me?.role === 'moderator';
   const guestLink = invite
@@ -193,9 +196,9 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
 
   useEffect(() => {
     if (!open) return;
-    if (canSeeAccounts) void loadAccounts();
+    if (canLoadAccounts) void loadAccounts();
     if (canInvite) void loadInvite();
-  }, [open, canSeeAccounts, canInvite, loadAccounts, loadInvite]);
+  }, [open, canLoadAccounts, canInvite, loadAccounts, loadInvite]);
 
   useEffect(() => {
     if (!open) return;
@@ -212,6 +215,8 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
       setChannelPassword('');
       setRemoveChannelPassword(false);
       setGuestVisible(true);
+      setChannelPrivate(false);
+      setChannelMembers([]);
       setEditingChannelId(null);
       setChannelBusy(false);
       setBusyKey(null);
@@ -233,6 +238,8 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
     setChannelPassword('');
     setRemoveChannelPassword(false);
     setGuestVisible(true);
+    setChannelPrivate(false);
+    setChannelMembers([]);
     setEditingChannelId(null);
   }
 
@@ -243,6 +250,16 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
     setChannelPassword('');
     setRemoveChannelPassword(false);
     setGuestVisible(channel.guest || channel.visibleRoles.includes('guest'));
+    setChannelPrivate(channel.guest ? false : Boolean(channel.private));
+    setChannelMembers(channel.private ? [...(channel.memberIds ?? [])] : []);
+  }
+
+  function toggleChannelMember(accountId: string): void {
+    setChannelMembers((current) =>
+      current.includes(accountId)
+        ? current.filter((id) => id !== accountId)
+        : [...current, accountId],
+    );
   }
 
   function saveChannel() {
@@ -267,13 +284,16 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
       resetChannelForm();
       toast('ok', wasEditing ? `Канал «${value}» обновлён` : `Канал «${value}» создан`);
     };
+    const isPrivate = !passwordLocked && channelPrivate;
     const visibility = passwordLocked
-      ? { visibleRoles: [...BASE_ROLES], visibleRoleIds: [] }
+      ? { visibleRoles: [...BASE_ROLES], visibleRoleIds: [], private: false, memberIds: [] }
       : {
           visibleRoles: guestVisible
             ? [...BASE_ROLES]
             : (['member', 'moderator', 'admin'] as BaseRole[]),
           visibleRoleIds: [],
+          private: isPrivate,
+          memberIds: isPrivate ? channelMembers : [],
         };
     if (editingChannelId) {
       socket.emit(
@@ -504,6 +524,7 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
   const onlineIds = new Set(users.map((user) => user.id));
 
   function visibilityText(channel: Channel): string {
+    if (channel.private) return `закрытый · участников: ${channel.memberIds?.length ?? 0}`;
     if (channel.guest) return 'виден всем';
     return channel.visibleRoles.includes('guest') ? 'виден всем' : 'скрыт от гостей';
   }
@@ -661,17 +682,18 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
               )}
               {passwordLocked && (
                 <p className="text-[10px] text-muted">
-                  Гостевой канал всегда открыт — пароль для него недоступен.
+                  Гостевой канал всегда открыт — пароль и закрытый доступ для него недоступны.
                 </p>
               )}
               <div className="rounded-lg border border-line bg-panel/40 p-3">
-                <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-muted">
-                  Доступ гостей
+                <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.16em] text-muted">
+                  <Lock className="h-3 w-3" />
+                  Закрытый доступ
                 </span>
                 <label
                   className={cn(
                     'mt-2 flex items-start gap-2 rounded-lg border px-2.5 py-2 transition',
-                    guestVisible || passwordLocked
+                    channelPrivate && !passwordLocked
                       ? 'border-accent/40 bg-accent/[0.07]'
                       : 'border-line bg-panel hover:bg-panel3',
                     passwordLocked && 'cursor-default opacity-80',
@@ -680,28 +702,122 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
                   <input
                     type="checkbox"
                     className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#6c7cff]"
-                    checked={guestVisible || passwordLocked}
+                    checked={!passwordLocked && channelPrivate}
                     disabled={passwordLocked}
-                    onChange={(event) => setGuestVisible(event.target.checked)}
+                    onChange={(event) => setChannelPrivate(event.target.checked)}
                   />
                   <span className="min-w-0">
                     <span className="block text-xs font-medium text-slate-200">
-                      Виден гостям
+                      {isWorkServer ? 'Закрытый чат' : 'Закрытый канал'}
                     </span>
                     <span className="block text-[10px] leading-snug text-muted">
-                      Пользователи, модераторы и админы видят все каналы. Гостевой канал
-                      открыт всем, его видимость не настраивается.
+                      Виден только выбранным участникам и администраторам. Остальные не
+                      увидят его в списке и не смогут открыть.
                     </span>
                   </span>
                 </label>
+                {channelPrivate && !passwordLocked && (
+                  <div className="mt-3">
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-muted">
+                        Кто видит {isWorkServer ? 'чат' : 'канал'}
+                      </span>
+                      <span className="text-[10px] text-muted">
+                        выбрано: {channelMembers.length}
+                      </span>
+                    </div>
+                    <div className="max-h-44 space-y-0.5 overflow-y-auto rounded-lg border border-line bg-panel p-1">
+                      {accounts?.map((account) => (
+                        <label
+                          key={account.id}
+                          className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 transition hover:bg-panel3"
+                        >
+                          <input
+                            type="checkbox"
+                            className="h-3.5 w-3.5 shrink-0 accent-[#6c7cff]"
+                            checked={channelMembers.includes(account.id)}
+                            onChange={() => toggleChannelMember(account.id)}
+                          />
+                          <Avatar id={account.id} name={account.displayName} size="xs" />
+                          <span className="truncate text-xs text-slate-200">
+                            {account.displayName}
+                          </span>
+                          <StatusEmoji status={account.status} className="text-[11px]" />
+                          <span className="truncate text-[10px] text-muted">
+                            @{account.username}
+                          </span>
+                          {account.role === 'admin' && (
+                            <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-accent">
+                              админ
+                            </span>
+                          )}
+                          {account.banned && (
+                            <span className="rounded bg-danger/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-danger">
+                              забанен
+                            </span>
+                          )}
+                        </label>
+                      ))}
+                      {!accounts && (
+                        <div className="flex justify-center py-4">
+                          <Loader2 className="h-4 w-4 animate-spin text-muted" />
+                        </div>
+                      )}
+                      {accounts?.length === 0 && (
+                        <Empty text="Зарегистрированных аккаунтов нет." />
+                      )}
+                    </div>
+                    <p className="mt-2 text-[10px] leading-relaxed text-muted">
+                      Администраторы всегда видят закрытый {isWorkServer ? 'чат' : 'канал'}, даже
+                      если не отмечены в списке.
+                    </p>
+                  </div>
+                )}
               </div>
+              {!(channelPrivate && !passwordLocked) && (
+                <div className="rounded-lg border border-line bg-panel/40 p-3">
+                  <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-muted">
+                    Доступ гостей
+                  </span>
+                  <label
+                    className={cn(
+                      'mt-2 flex items-start gap-2 rounded-lg border px-2.5 py-2 transition',
+                      guestVisible || passwordLocked
+                        ? 'border-accent/40 bg-accent/[0.07]'
+                        : 'border-line bg-panel hover:bg-panel3',
+                      passwordLocked && 'cursor-default opacity-80',
+                    )}
+                  >
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#6c7cff]"
+                      checked={guestVisible || passwordLocked}
+                      disabled={passwordLocked}
+                      onChange={(event) => setGuestVisible(event.target.checked)}
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-xs font-medium text-slate-200">
+                        Виден гостям
+                      </span>
+                      <span className="block text-[10px] leading-snug text-muted">
+                        Пользователи, модераторы и админы видят все открытые каналы. Гостевой
+                        канал открыт всем, его видимость не настраивается.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              )}
             </div>
           </div>
 
           <div className="space-y-1.5">
             {channels.map((channel) => {
               const count = users.filter((user) => user.channelId === channel.id).length;
-              const Icon = channel.type === 'voice' ? Volume2 : Hash;
+              const Icon = channel.private
+                ? Lock
+                : channel.type === 'voice'
+                  ? Volume2
+                  : Hash;
               return (
                 <div
                   key={channel.id}
@@ -714,6 +830,15 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
                       {channel.guest && (
                         <span className="rounded bg-ok/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-ok">
                           гостевой
+                        </span>
+                      )}
+                      {channel.private && (
+                        <span
+                          className="flex items-center gap-1 rounded bg-accent/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-accent"
+                          title="Закрытый — только участники и администраторы"
+                        >
+                          <Lock className="h-2.5 w-2.5" />
+                          закрытый
                         </span>
                       )}
                       {channel.passwordProtected && (
@@ -744,7 +869,7 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
                       editingChannelId === channel.id && 'icon-btn-active',
                     )}
                     onClick={() => editChannel(channel)}
-                    title="Изменить название и пароль"
+                    title="Изменить название, доступ и пароль"
                   >
                     <Pencil className="h-4 w-4" />
                   </button>

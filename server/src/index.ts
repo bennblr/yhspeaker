@@ -414,6 +414,8 @@ const channelPasswordSchema = z
 const channelVisibilitySchema = {
   visibleRoles: z.array(z.enum(['admin', 'moderator', 'member', 'guest'])).max(4).optional(),
   visibleRoleIds: z.array(z.string().min(1)).max(100).optional(),
+  private: z.boolean().optional(),
+  memberIds: z.array(z.string().min(1)).max(500).optional(),
 };
 
 const channelSchema = z.object({
@@ -489,6 +491,7 @@ function emitGroups(serverId: string): void {
 }
 
 function channelsFor(user: {
+  id?: string;
   serverId?: string | null;
   role: BaseRole;
   roleIds?: string[];
@@ -516,7 +519,7 @@ function canAccessChannelOnServer(
 ): boolean {
   if (channel.serverId !== serverId) return false;
   const view = channelAccessView(user, serverId);
-  if (!view || !isChannelVisible(view, channel)) return false;
+  if (!view || !isChannelVisible({ id: user.id, ...view }, channel)) return false;
   if (view.role === 'admin') return true;
   const stored = store.channelById(channel.id);
   return !stored?.passwordHash || sessions.isChannelUnlocked(user.id, channel.id);
@@ -533,12 +536,32 @@ function canAccessChannel(
 
 function normalizeVisibility(
   serverId: string,
-  input: { visibleRoles?: BaseRole[]; visibleRoleIds?: string[] },
-): { visibleRoles: BaseRole[]; visibleRoleIds: string[] } {
+  input: {
+    visibleRoles?: BaseRole[];
+    visibleRoleIds?: string[];
+    private?: boolean;
+    memberIds?: string[];
+  },
+  fallback?: { private?: boolean; memberIds?: string[] },
+): {
+  visibleRoles: BaseRole[];
+  visibleRoleIds: string[];
+  private: boolean;
+  memberIds: string[];
+} {
   const visibleRoles = [...new Set(input.visibleRoles ?? BASE_ROLES)];
-  const known = new Set(store.roles(serverId).map((role) => role.id));
-  const visibleRoleIds = [...new Set(input.visibleRoleIds ?? [])].filter((id) => known.has(id));
-  return { visibleRoles, visibleRoleIds };
+  const knownRoles = new Set(store.roles(serverId).map((role) => role.id));
+  const visibleRoleIds = [...new Set(input.visibleRoleIds ?? [])].filter((id) =>
+    knownRoles.has(id),
+  );
+  const isPrivate = input.private ?? fallback?.private ?? false;
+  const members = new Set(store.memberIds(serverId));
+  const memberIds = isPrivate
+    ? [...new Set(input.memberIds ?? fallback?.memberIds ?? [])].filter((id) =>
+        members.has(id),
+      )
+    : [];
+  return { visibleRoles, visibleRoleIds, private: isPrivate, memberIds };
 }
 
 function emitChannels(serverId: string): void {
@@ -1319,7 +1342,7 @@ app.get(
   '/api/admin/users',
   wrap((req, res) => {
     const account = accountFromRequest(req);
-    requireAnyPermission(account, ['moderate', 'roles', 'groups']);
+    requireAnyPermission(account, ['moderate', 'roles', 'groups', 'channels']);
     res.json({ users: store.adminUsers(account.serverId!) });
   }),
 );
@@ -2103,7 +2126,7 @@ io.on('connection', async (socket: AppSocket) => {
         const member = store.membership(channel.serverId, memberId);
         const stored = store.userById(memberId);
         if (!member || !stored || stored.banned) continue;
-        if (!isChannelVisible({ role: member.role, roleIds: member.roleIds }, channel)) continue;
+        if (!isChannelVisible({ id: member.userId, role: member.role, roleIds: member.roleIds }, channel)) continue;
         const prefs = store.notificationsOf(memberId);
         let type: NotifyEventType | null = null;
         if (prefs.mentions && isMentioned(body.text, [stored.username, stored.displayName])) {
@@ -2338,7 +2361,7 @@ io.on('connection', async (socket: AppSocket) => {
         return;
       }
       const view = channelAccessView(me, channel.serverId);
-      if (!view || !isChannelVisible(view, channel)) {
+      if (!view || !isChannelVisible({ id: me.id, ...view }, channel)) {
         ack?.({ ok: false, error: 'Канал недоступен' });
         return;
       }
@@ -2390,7 +2413,11 @@ io.on('connection', async (socket: AppSocket) => {
       }
       const password = body.password?.trim() ?? '';
       const passwordHash = password ? await hashChannelPassword(password) : undefined;
-      store.createChannel(serverId, body.name, body.type, passwordHash, normalizeVisibility(serverId, body));
+      const visibility = normalizeVisibility(serverId, body);
+      if (visibility.private && me.role !== 'admin' && !visibility.memberIds.includes(me.id)) {
+        visibility.memberIds.push(me.id);
+      }
+      store.createChannel(serverId, body.name, body.type, passwordHash, visibility);
       emitChannels(serverId);
       ack?.({ ok: true });
     }),
@@ -2424,12 +2451,28 @@ io.on('connection', async (socket: AppSocket) => {
         }
         passwordHash = password ? await hashChannelPassword(password) : null;
       }
-      const normalized = normalizeVisibility(serverId, body);
+      const normalized = normalizeVisibility(serverId, body, {
+        private: Boolean(channel.private),
+        memberIds: channel.memberIds ?? [],
+      });
+      if (
+        !channel.guest &&
+        normalized.private &&
+        me.role !== 'admin' &&
+        !normalized.memberIds.includes(me.id)
+      ) {
+        normalized.memberIds.push(me.id);
+      }
       store.updateChannel(channel.id, {
         name: body.name,
         passwordHash,
         ...(channel.guest
-          ? { visibleRoles: [...BASE_ROLES], visibleRoleIds: [] }
+          ? {
+              visibleRoles: [...BASE_ROLES],
+              visibleRoleIds: [],
+              private: false,
+              memberIds: [],
+            }
           : {
               ...(body.visibleRoles !== undefined
                 ? { visibleRoles: normalized.visibleRoles }
@@ -2437,6 +2480,8 @@ io.on('connection', async (socket: AppSocket) => {
               ...(body.visibleRoleIds !== undefined
                 ? { visibleRoleIds: normalized.visibleRoleIds }
                 : {}),
+              private: normalized.private,
+              memberIds: normalized.memberIds,
             }),
       });
       const updated = store.channels(serverId).find((item) => item.id === channel.id);
@@ -2630,7 +2675,7 @@ io.on('connection', async (socket: AppSocket) => {
         role: target.role,
         roleIds: target.roleIds,
       };
-      if (!isChannelVisible(targetView, channel)) {
+      if (!isChannelVisible({ id: target.id, ...targetView }, channel)) {
         ack?.({ ok: false, error: 'Этот канал недоступен пользователю' });
         return;
       }

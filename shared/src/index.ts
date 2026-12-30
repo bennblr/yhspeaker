@@ -95,18 +95,28 @@ export interface Channel {
   type: ChannelType;
   guest?: boolean;
   passwordProtected?: boolean;
+  private?: boolean;
+  memberIds?: string[];
   visibleRoles: BaseRole[];
   visibleRoleIds: string[];
   createdAt: number;
 }
 
 export function isChannelVisible(
-  user: { role: BaseRole; roleIds?: string[] } | null | undefined,
-  channel: Pick<Channel, 'guest' | 'visibleRoles' | 'visibleRoleIds'>,
+  user: { id?: string; role: BaseRole; roleIds?: string[] } | null | undefined,
+  channel: Pick<
+    Channel,
+    'guest' | 'private' | 'memberIds' | 'visibleRoles' | 'visibleRoleIds'
+  >,
 ): boolean {
   if (!user) return false;
-  // Видимость каналов ограничивает только гостей: пользователь и выше
-  // получают доступ ко всем каналам сервера.
+  // Закрытый канал видят только добавленные участники и администраторы.
+  if (channel.private) {
+    if (user.role === 'admin') return true;
+    return Boolean(user.id && channel.memberIds?.includes(user.id));
+  }
+  // Видимость остальных каналов ограничивает только гостей: пользователь
+  // и выше получают доступ ко всем открытым каналам сервера.
   if (user.role !== 'guest') return true;
   if (channel.guest) return true;
   return channel.visibleRoles.includes('guest');
@@ -714,6 +724,8 @@ export interface ClientToServerEvents {
       name: string;
       type: ChannelType;
       password?: string;
+      private?: boolean;
+      memberIds?: string[];
       visibleRoles?: BaseRole[];
       visibleRoleIds?: string[];
     },
@@ -724,6 +736,8 @@ export interface ClientToServerEvents {
       channelId: string;
       name: string;
       password?: string;
+      private?: boolean;
+      memberIds?: string[];
       visibleRoles?: BaseRole[];
       visibleRoleIds?: string[];
     },
