@@ -565,9 +565,16 @@ export function updateSettings(patch: Partial<MicSettings>): void {
 }
 
 export function openScreenViewer(sessionId: string): void {
-  useApp.getState().setViewer(sessionId);
+  const state = useApp.getState();
+  const previous = state.voice.viewerSessionId;
+  if (previous && previous !== sessionId) voice.unwatchScreen(previous);
+  state.setViewer(sessionId);
+  voice.watchScreen(sessionId);
 }
 
 export function closeScreenViewer(): void {
-  useApp.getState().setViewer(null);
+  const state = useApp.getState();
+  const viewer = state.voice.viewerSessionId;
+  if (viewer) voice.unwatchScreen(viewer);
+  state.setViewer(null);
 }

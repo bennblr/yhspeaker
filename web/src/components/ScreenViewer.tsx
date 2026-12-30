@@ -74,7 +74,7 @@ export function ScreenViewer() {
             className="max-h-full max-w-full object-contain"
           />
         ) : (
-          <p className="text-sm text-muted">Демонстрация завершена или ещё загружается…</p>
+          <p className="text-sm text-muted">Подключаемся к демонстрации…</p>
         )}
       </div>
     </div>

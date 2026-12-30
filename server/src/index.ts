@@ -2209,6 +2209,18 @@ io.on('connection', async (socket: AppSocket) => {
     }),
   );
 
+  socket.on(
+    'voice:watchScreen',
+    safe(async ({ sessionId: targetSessionId, watch }, ack) => {
+      const result = voice.setScreenWatch(
+        sessionId,
+        String(targetSessionId ?? ''),
+        Boolean(watch),
+      );
+      ack?.(result);
+    }),
+  );
+
   socket.on('voice:setMuted', ({ muted }) => {
     if (!sessions.has(sessionId)) return;
     sessions.update(sessionId, { muted: Boolean(muted) });

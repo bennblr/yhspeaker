@@ -94,6 +94,7 @@ export class VoiceEngine {
   >();
   private readonly userVolumes = new Map<string, number>();
   private readonly screenStreams = new Map<string, MediaStream>();
+  private readonly watchedScreens = new Set<string>();
   private wantMic = false;
   private muted = false;
   private deafened = false;
@@ -860,6 +861,38 @@ export class VoiceEngine {
     applyRemoteLevel(this.gateNode, level);
   }
 
+  watchScreen(sessionId: string): void {
+    if (!sessionId || sessionId === useApp.getState().me?.sessionId) return;
+    if (!this.currentChannelId || this.watchedScreens.has(sessionId)) return;
+    this.watchedScreens.add(sessionId);
+    const socket = this.socket;
+    if (!socket?.connected) {
+      this.watchedScreens.delete(sessionId);
+      return;
+    }
+    socket.emit('voice:watchScreen', { sessionId, watch: true }, (result) => {
+      if (result?.ok) return;
+      this.watchedScreens.delete(sessionId);
+      const state = useApp.getState();
+      if (state.voice.viewerSessionId === sessionId) state.setViewer(null);
+      toast('error', result?.error ?? 'Не удалось подключиться к демонстрации');
+    });
+  }
+
+  unwatchScreen(sessionId: string): void {
+    if (!this.watchedScreens.has(sessionId)) return;
+    this.watchedScreens.delete(sessionId);
+    this.socket?.emit('voice:watchScreen', { sessionId, watch: false });
+  }
+
+  private acceptsConsumer(params: ConsumerParams): boolean {
+    if (params.source !== 'screen') return true;
+    if (params.sessionId === useApp.getState().me?.sessionId) return true;
+    if (params.kind === 'video') return this.watchedScreens.has(params.sessionId);
+    const user = useApp.getState().users.find((item) => item.sessionId === params.sessionId);
+    return !user?.screenSharing || this.watchedScreens.has(params.sessionId);
+  }
+
   async addConsumer(params: ConsumerParams): Promise<void> {
     if (!this.recvTransport) return;
     if (this.consumers.has(params.consumerId)) return;
@@ -871,6 +904,10 @@ export class VoiceEngine {
         rtpParameters: params.rtpParameters as MT.RtpParameters,
       });
       if (!this.recvTransport || this.recvTransport.closed) {
+        consumer.close();
+        return;
+      }
+      if (!this.acceptsConsumer(params)) {
         consumer.close();
         return;
       }
@@ -939,7 +976,8 @@ export class VoiceEngine {
       this.audioElements.delete(consumerId);
     }
     this.disconnectPlayback(consumerId);
-    if (entry.kind === 'video') {
+    if (entry.kind === 'video' && entry.source === 'screen') {
+      this.watchedScreens.delete(entry.sessionId);
       const stream = this.screenStreams.get(entry.sessionId);
       if (stream) {
         stream.getTracks().forEach((track) => track.stop());
@@ -972,20 +1010,40 @@ export class VoiceEngine {
       Boolean(desktop?.startWindowAudio);
 
     try {
-      const displayOptions: DisplayMediaStreamOptions = {
-        video: screenVideoConstraints(quality),
-        // В приложении звук выбранного окна захватывает отдельный helper,
-        // поэтому у getDisplayMedia просим только видео.
-        audio: isDesktop ? wantsSystemAudio : audioMode !== 'off',
+      const audioRequested = isDesktop ? wantsSystemAudio : audioMode !== 'off';
+      const requestDisplay = async (audio: boolean): Promise<MediaStream> => {
+        const displayOptions: DisplayMediaStreamOptions = {
+          video: screenVideoConstraints(quality),
+          // В приложении звук выбранного окна захватывает отдельный helper,
+          // поэтому у getDisplayMedia просим только видео.
+          audio: isDesktop ? audio && wantsSystemAudio : audio,
+        };
+        if (!isDesktop) {
+          // Подсказки Chromium: отдают звук только выбранного окна или всей системы.
+          Object.assign(displayOptions, {
+            systemAudio: audio && audioMode === 'system' ? 'include' : 'exclude',
+            windowAudio: audio && audioMode === 'window' ? 'window' : 'exclude',
+          });
+        }
+        return navigator.mediaDevices.getDisplayMedia(displayOptions);
       };
-      if (!isDesktop) {
-        // Подсказки Chromium: отдают звук только выбранного окна или всей системы.
-        Object.assign(displayOptions, {
-          systemAudio: audioMode === 'system' ? 'include' : 'exclude',
-          windowAudio: audioMode === 'window' ? 'window' : 'exclude',
-        });
+      let stream: MediaStream;
+      try {
+        stream = await requestDisplay(audioRequested);
+      } catch (displayError) {
+        const name = displayError instanceof DOMException ? displayError.name : '';
+        if (!audioRequested || name === 'NotAllowedError' || name === 'AbortError') {
+          throw displayError;
+        }
+        console.warn('[voice] screen capture with audio failed, retrying without audio', displayError);
+        // Первый вызов уже сбросил выбранный источник в приложении — возвращаем его.
+        if (isDesktop && sourceId && desktop?.selectScreenSource) {
+          await desktop
+            .selectScreenSource(sourceId, { audio: 'off' })
+            .catch(() => undefined);
+        }
+        stream = await requestDisplay(false);
       }
-      const stream = await navigator.mediaDevices.getDisplayMedia(displayOptions);
       const track = stream.getVideoTracks()[0];
       if (!track) throw new Error('no video track');
       await track.applyConstraints(screenVideoConstraints(quality)).catch(() => undefined);
@@ -1528,6 +1586,7 @@ export class VoiceEngine {
   }
 
   private cleanupCall(resetScreen: boolean): void {
+    this.watchedScreens.clear();
     this.releaseAudioShare(false);
     this.stopWindowAudioCapture();
     this.closeMicProducer(false);

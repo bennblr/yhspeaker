@@ -220,11 +220,22 @@ function ParticipantTile({
             <HeadphoneOff className="h-3.5 w-3.5 text-danger/80" />
           </span>
         )}
-        {user.screenSharing && (
-          <span title="Демонстрирует экран">
-            <MonitorUp className="h-3.5 w-3.5 text-accent" />
-          </span>
-        )}
+        {user.screenSharing &&
+          (isSelf || !me || user.id === me.id ? (
+            <span title="Демонстрирует экран">
+              <MonitorUp className="h-3.5 w-3.5 text-accent" />
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="flex items-center gap-1 rounded-full bg-accent/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-accent hover:bg-accent/25"
+              title="Смотреть и слушать демонстрацию экрана"
+              onClick={() => openScreenViewer(user.sessionId)}
+            >
+              <MonitorUp className="h-3 w-3" />
+              смотреть экран
+            </button>
+          ))}
         {user.audioSharing && (
           <span title="Транслирует звук приложения">
             <Volume2 className="h-3.5 w-3.5 text-accent" />
@@ -383,7 +394,21 @@ export function VoiceStage({
   const screenAudioLabel = voice.screenAudioSource === 'window' ? 'Звук окна' : 'Системный звук';
   const screenQualityLabel = screenQualityPreset(voice.screenQuality).label;
 
-  const screenCards = [
+  const pendingShares = connected
+    ? channelUsers.filter(
+        (user) =>
+          user.screenSharing &&
+          user.sessionId !== me?.sessionId &&
+          user.id !== me?.id &&
+          !screens[user.sessionId],
+      )
+    : [];
+  const screenCards: {
+    sessionId: string;
+    name: string;
+    stream: MediaStream | null;
+    local: boolean;
+  }[] = [
     ...(localScreen
       ? [
           {
@@ -398,6 +423,12 @@ export function VoiceStage({
       sessionId,
       name: users.find((user) => user.sessionId === sessionId)?.displayName ?? 'Участник',
       stream,
+      local: false,
+    })),
+    ...pendingShares.map((user) => ({
+      sessionId: user.sessionId,
+      name: user.displayName,
+      stream: null,
       local: false,
     })),
   ];
@@ -474,14 +505,37 @@ export function VoiceStage({
             {screenCards.map((card) => (
               <div
                 key={card.sessionId}
-                className="group relative w-[300px] shrink-0 overflow-hidden rounded-xl border border-line bg-black/50"
+                className={cn(
+                  'group relative w-[300px] shrink-0 overflow-hidden rounded-xl border bg-black/50',
+                  card.stream ? 'border-line' : 'border-accent/25 bg-panel2/70',
+                )}
               >
-                <div className="aspect-video">
-                  <VideoPreview stream={card.stream} />
-                </div>
-                <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/85 to-transparent px-3 pb-2 pt-6">
-                  <span className="truncate text-xs font-medium text-slate-200">{card.name}</span>
-                  {card.local ? (
+                {!card.stream ? (
+                  <div className="flex aspect-video flex-col items-center justify-center gap-2 px-4 text-center">
+                    <MonitorUp className="h-5 w-5 text-accent" />
+                    <div>
+                      <p className="text-xs font-medium text-slate-200">
+                        {card.name} показывает экран
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-muted">
+                        Нажмите, чтобы смотреть и слышать звук
+                      </p>
+                    </div>
+                    <button
+                      className="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent/90"
+                      onClick={() => openScreenViewer(card.sessionId)}
+                    >
+                      Смотреть экран
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="aspect-video">
+                      <VideoPreview stream={card.stream} />
+                    </div>
+                    <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/85 to-transparent px-3 pb-2 pt-6">
+                      <span className="truncate text-xs font-medium text-slate-200">{card.name}</span>
+                      {card.local ? (
                     <span className="flex shrink-0 items-center gap-1">
                       {voice.screenAudioAvailable && (
                         <button
@@ -518,14 +572,16 @@ export function VoiceStage({
                       </button>
                     </span>
                   ) : (
-                    <button
-                      className="rounded-md bg-accent/90 px-2 py-1 text-[10px] font-medium text-white hover:bg-accent"
-                      onClick={() => openScreenViewer(card.sessionId)}
-                    >
-                      Смотреть
-                    </button>
-                  )}
-                </div>
+                        <button
+                          className="rounded-md bg-accent/90 px-2 py-1 text-[10px] font-medium text-white hover:bg-accent"
+                          onClick={() => openScreenViewer(card.sessionId)}
+                        >
+                          Смотреть
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             ))}
           </div>

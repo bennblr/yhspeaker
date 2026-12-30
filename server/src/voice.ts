@@ -23,6 +23,9 @@ interface ProducerMeta {
   channelId: string;
   source: ProducerSource;
   kind: MediaKind;
+  // Звук демонстрации экрана (а не отдельной трансляции звука) слышен
+  // только тем, кто открыл эту демонстрацию.
+  screenPresentation?: boolean;
 }
 
 interface WhisperPolicy {
@@ -40,6 +43,7 @@ interface Peer {
   recvTransport?: mediasoup.types.WebRtcTransport;
   producers: Map<string, mediasoup.types.Producer>;
   consumers: Map<string, mediasoup.types.Consumer>;
+  watchedScreens: Set<string>;
   ready: boolean;
   rtpCapabilities?: mediasoup.types.RtpCapabilities;
   closed: boolean;
@@ -209,6 +213,7 @@ export class VoiceManager {
         accountId,
         producers: new Map(),
         consumers: new Map(),
+        watchedScreens: new Set(),
         ready: false,
         closed: false,
         syncChain: Promise.resolve(),
@@ -381,6 +386,16 @@ export class VoiceManager {
         appData: { source },
       });
 
+      const screenPresentation =
+        source === 'screen' &&
+        (kind === 'video' ||
+          Boolean(this.sessions.get(sessionId)?.screenSharing) ||
+          [...this.producerMeta.values()].some(
+            (item) =>
+              item.sessionId === sessionId &&
+              item.source === 'screen' &&
+              item.kind === 'video',
+          ));
       const meta: ProducerMeta = {
         sessionId,
         accountId: online.id,
@@ -388,6 +403,7 @@ export class VoiceManager {
         channelId: online.channelId,
         source,
         kind,
+        screenPresentation,
       };
       this.producers.set(producer.id, producer);
       this.producerMeta.set(producer.id, meta);
@@ -449,6 +465,9 @@ export class VoiceManager {
       }
     }
     if (meta?.source === 'screen' && meta.kind === 'video') {
+      for (const watcher of this.peers.values()) {
+        watcher.watchedScreens.delete(meta.sessionId);
+      }
       this.sessions.update(meta.sessionId, { screenSharing: false });
     } else if (meta?.source === 'screen' && meta.kind === 'audio') {
       this.sessions.update(meta.sessionId, { audioSharing: false });
@@ -835,6 +854,35 @@ export class VoiceManager {
     return result;
   }
 
+  setScreenWatch(sessionId: string, targetSessionId: string, watch: boolean): AckResult {
+    const peer = this.getPeer(sessionId);
+    const online = this.sessions.get(sessionId);
+    if (!peer || peer.closed || !online?.channelId) {
+      return { ok: false, error: 'Вы не в голосовом канале' };
+    }
+    if (targetSessionId === sessionId) return { ok: true };
+    if (!watch) {
+      peer.watchedScreens.delete(targetSessionId);
+      void this.scheduleSync(peer);
+      return { ok: true };
+    }
+    const target = this.sessions.get(targetSessionId);
+    if (!target || target.channelId !== online.channelId) {
+      return { ok: false, error: 'Демонстрация недоступна' };
+    }
+    const hasScreenPresentation =
+      Boolean(target.screenSharing) ||
+      [...this.producerMeta.values()].some(
+        (meta) => meta.sessionId === targetSessionId && meta.screenPresentation,
+      );
+    if (!hasScreenPresentation) {
+      return { ok: false, error: 'Демонстрация недоступна' };
+    }
+    peer.watchedScreens.add(targetSessionId);
+    void this.scheduleSync(peer);
+    return { ok: true };
+  }
+
   private async syncPeer(peer: Peer): Promise<void> {
     if (peer.closed) return;
     const online = this.sessions.get(peer.sessionId);
@@ -865,6 +913,11 @@ export class VoiceManager {
         continue;
       }
       if (meta.channelId === online.channelId) {
+        // Демонстрацию экрана и её звук получают только те, кто нажал
+        // «Смотреть»; остальные не слышат её и не тратят трафик.
+        if (meta.screenPresentation && !peer.watchedScreens.has(meta.sessionId)) {
+          continue;
+        }
         desired.add(producerId);
         continue;
       }

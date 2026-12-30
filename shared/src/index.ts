@@ -833,6 +833,10 @@ export interface ClientToServerEvents {
     payload: { consumerId: string },
     ack?: (res: AckResult) => void,
   ) => void;
+  'voice:watchScreen': (
+    payload: { sessionId: string; watch: boolean },
+    ack?: (res: AckResult) => void,
+  ) => void;
   'voice:ready': (payload: { rtpCapabilities: unknown }, ack?: (res: AckResult) => void) => void;
   'voice:setMuted': (payload: { muted: boolean }) => void;
   'voice:setDeafened': (payload: { deafened: boolean }) => void;
