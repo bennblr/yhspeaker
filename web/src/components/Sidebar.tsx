@@ -150,7 +150,7 @@ function ParticipantRow({ user, speaking }: { user: OnlineUser; speaking: boolea
       >
         {user.displayName}
       </span>
-      <StatusEmoji status={user.status} className="text-[11px]" />
+      <StatusEmoji status={user.status} className="text-[12px]" />
       {!isSelf && (
         <>
           <button
@@ -210,9 +210,15 @@ function ParticipantRow({ user, speaking }: { user: OnlineUser; speaking: boolea
             <Volume2 className="h-3 w-3 text-accent" />
           </span>
         )}
-        {user.deafened && <HeadphoneOff className="h-3 w-3 text-danger/80" />}
+        {user.deafened && (
+          <span title="Наушники выключены">
+            <HeadphoneOff className="h-3 w-3 text-danger" />
+          </span>
+        )}
         {(user.muted || user.serverMuted) && (
-          <MicOff className={cn('h-3 w-3', user.serverMuted ? 'text-danger' : 'text-muted')} />
+          <span title={user.serverMuted ? 'Микрофон отключён администратором' : 'Микрофон выключен'}>
+            <MicOff className="h-3 w-3 text-danger" />
+          </span>
         )}
       </span>
       {menuAnchor && (
@@ -271,7 +277,7 @@ function CompactParticipants({ users, speaking }: { users: OnlineUser[]; speakin
             >
               {user.displayName}
             </span>
-            <StatusEmoji status={user.status} className="text-[11px]" />
+            <StatusEmoji status={user.status} className="text-[12px]" />
             {me?.id !== user.id && (
               <>
                 <button
@@ -314,11 +320,15 @@ function CompactParticipants({ users, speaking }: { users: OnlineUser[]; speakin
                 <Volume2 className="h-3 w-3 shrink-0 text-accent" />
               </span>
             )}
-            {user.deafened && <HeadphoneOff className="h-3 w-3 shrink-0 text-danger/80" />}
+            {user.deafened && (
+              <span title="Наушники выключены">
+                <HeadphoneOff className="h-3 w-3 shrink-0 text-danger" />
+              </span>
+            )}
             {(user.muted || user.serverMuted) && (
-              <MicOff
-                className={cn('h-3 w-3 shrink-0', user.serverMuted ? 'text-danger' : 'text-muted')}
-              />
+              <span title={user.serverMuted ? 'Микрофон отключён администратором' : 'Микрофон выключен'}>
+                <MicOff className="h-3 w-3 shrink-0 text-danger" />
+              </span>
             )}
           </span>
         );

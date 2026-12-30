@@ -1376,7 +1376,7 @@ export function App() {
       )}
 
       <main className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-panel px-3 md:hidden">
+        <header className="relative z-30 flex h-14 shrink-0 items-center gap-2 border-b border-line bg-panel px-3 md:hidden">
           <button
             className="icon-btn"
             onClick={() => setSidebarOpen(true)}

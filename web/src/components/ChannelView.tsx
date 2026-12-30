@@ -198,7 +198,7 @@ export function ChannelView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-bg">
-      <header className="hidden h-16 shrink-0 items-center justify-between gap-4 border-b border-line bg-panel/50 px-4 backdrop-blur sm:px-5 md:flex">
+      <header className="relative z-30 hidden h-16 shrink-0 items-center justify-between gap-4 border-b border-line bg-panel/50 px-4 backdrop-blur sm:px-5 md:flex">
         <div className="flex min-w-0 items-center gap-2.5">
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-panel2 text-muted">
             <Icon className="h-4 w-4" />

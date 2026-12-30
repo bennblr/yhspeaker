@@ -263,7 +263,7 @@ export function DmWorkspace({
           />
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted">
-            <div className="absolute right-3 top-3 hidden md:block">
+            <div className="absolute right-3 top-3 z-30 hidden md:block">
               <TopBarActions onOpenSettings={onOpenSettings} onOpenAdmin={onOpenAdmin} />
             </div>
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-line bg-panel2">
