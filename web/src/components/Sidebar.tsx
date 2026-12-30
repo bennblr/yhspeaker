@@ -1092,12 +1092,11 @@ export function Sidebar({
 
   function renderChannelRow(channel: Channel, favoriteRow = false): ReactNode {
     const inChannel = users.filter((user) => user.channelId === channel.id);
-    const conference = isWorkServer && channel.type === 'text' ? inChannel : [];
     return (
       <ChannelRow
         key={channel.id}
         channel={channel}
-        users={conference}
+        users={inChannel}
         speaking={speakingSet}
         unread={channel.type === 'text' ? (unread[channel.id] ?? 0) : 0}
         mentions={channel.type === 'text' ? (mentionUnread[channel.id] ?? 0) : 0}
