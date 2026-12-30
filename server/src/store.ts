@@ -26,6 +26,7 @@ import {
   DEFAULT_USER_SIDEBAR_PREFS,
   MAX_MENTION_LIST_MEMBERS,
   NO_PERMISSIONS,
+  USER_SIDEBAR_PREFS_VERSION,
   activeStatus,
   isValidMentionListName,
 } from '@tsds/shared';
@@ -186,11 +187,25 @@ function normalizeSidebarPrefs(
       if (typeof flag === 'boolean' && key.length <= 80) collapsed[key] = flag;
     }
   }
+  const version = typeof source.version === 'number' ? source.version : 0;
+  if (version < 2) {
+    collapsed.dm = true;
+  }
+  const densitySource =
+    source.density === 'compact' || source.density === 'comfortable'
+      ? source.density
+      : fallback.density;
+  const density = version < 3 ? 'compact' : densitySource;
   const rawWidth = Number(source.width);
   const width =
     source.width !== undefined && Number.isFinite(rawWidth)
       ? Math.round(Math.min(420, Math.max(220, rawWidth)))
       : fallback.width;
+  const rawChatWidth = Number(source.chatWidth);
+  const chatWidth =
+    source.chatWidth !== undefined && Number.isFinite(rawChatWidth)
+      ? Math.round(Math.min(560, Math.max(300, rawChatWidth)))
+      : fallback.chatWidth;
   const sections: CustomChannelSection[] = [];
   if (Array.isArray(source.sections)) {
     const seen = new Set<string>();
@@ -210,14 +225,16 @@ function normalizeSidebarPrefs(
     }
   }
   return {
+    version: USER_SIDEBAR_PREFS_VERSION,
     collapsed,
     order: uniqueStrings(source.order),
     width,
+    chatWidth,
     favorites: uniqueStrings(source.favorites),
     favoriteDms: uniqueStrings(source.favoriteDms),
     mutedChannels: uniqueStrings(source.mutedChannels),
     hidden: typeof source.hidden === 'boolean' ? source.hidden : fallback.hidden,
-    density: source.density === 'compact' ? 'compact' : 'comfortable',
+    density,
     sections,
   };
 }

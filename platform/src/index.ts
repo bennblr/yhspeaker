@@ -126,6 +126,22 @@ function standaloneSuffix(tenant: TenantRecord): string {
   return baseDomainFor(tenant.domains, config.publicHost);
 }
 
+function primaryTenantDomain(tenant: TenantRecord): string {
+  const domains = tenant.domains;
+  if (domains.length === 0) return '';
+  const suffix = config.tenantDomainSuffix || baseDomainFor(domains, config.publicHost);
+  if (suffix) {
+    if (domains.includes(suffix)) return suffix;
+    const related = domains.filter((domain) => domain.endsWith(`.${suffix}`));
+    if (related.length > 0) {
+      return related.reduce((best, domain) =>
+        domain.split('.').length < best.split('.').length ? domain : best,
+      );
+    }
+  }
+  return domains[0];
+}
+
 const STANDALONE_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])$/;
 
 function normalizeStandaloneSlug(raw: string): string | null {
@@ -225,6 +241,7 @@ function serverView(server: TenantRecord) {
     id: server.id,
     name: server.name,
     domains: server.domains,
+    primaryDomain: primaryTenantDomain(server),
     httpPort: server.httpPort,
     rtcMinPort: server.rtcMinPort,
     rtcMaxPort: server.rtcMaxPort,
@@ -771,7 +788,7 @@ internalApi.get('/standalones', (req, res) => {
   const tenant = internalTenant(req);
   res.json({
     standalones: store.standalonesOfTenant(tenant.id),
-    primaryDomain: tenant.domains[0] ?? '',
+    primaryDomain: primaryTenantDomain(tenant),
     domains: tenant.domains,
     domainSuffix: standaloneSuffix(tenant),
   });
@@ -867,7 +884,7 @@ internalApi.get('/global-servers', (req, res) => {
   const tenant = internalTenant(req);
   const servers = [
     ...store.servers().flatMap((item) => {
-      const domain = item.domains[0];
+      const domain = primaryTenantDomain(item);
       if (!domain) return [];
       return [
         {

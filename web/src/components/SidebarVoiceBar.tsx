@@ -1,6 +1,6 @@
-import { Mic, MicOff, PhoneOff } from 'lucide-react';
+import { HeadphoneOff, Headphones, Mic, MicOff, PhoneOff, Power } from 'lucide-react';
 import { isSelfMicMuted, useApp } from '../lib/store';
-import { leaveVoice, toggleMic, toggleMute } from '../lib/actions';
+import { leaveVoice, logout, toggleDeafen, toggleMic, toggleMute } from '../lib/actions';
 import { cn } from '../lib/utils';
 
 export function SidebarVoiceBar() {
@@ -40,6 +40,25 @@ export function SidebarVoiceBar() {
         )}
         <span className="truncate">{micMuted ? 'Микрофон выкл.' : 'Микрофон'}</span>
       </button>
+      <button
+        type="button"
+        onClick={toggleDeafen}
+        title={voice.deafened ? 'Включить звук' : 'Выключить звук'}
+        aria-label={voice.deafened ? 'Включить звук' : 'Выключить звук'}
+        aria-pressed={!voice.deafened}
+        className={cn(
+          'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition',
+          voice.deafened
+            ? 'border-danger/30 bg-danger/10 text-danger hover:bg-danger/15'
+            : 'border-ok/25 bg-ok/10 text-ok hover:bg-ok/15',
+        )}
+      >
+        {voice.deafened ? (
+          <HeadphoneOff className="h-4 w-4" />
+        ) : (
+          <Headphones className="h-4 w-4" />
+        )}
+      </button>
       {inVoice && (
         <button
           type="button"
@@ -51,6 +70,15 @@ export function SidebarVoiceBar() {
           <PhoneOff className="h-4 w-4" />
         </button>
       )}
+      <button
+        type="button"
+        onClick={logout}
+        title="Отключиться от сервера"
+        aria-label="Отключиться от сервера"
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-panel/60 text-muted transition hover:border-danger/30 hover:bg-danger/10 hover:text-danger"
+      >
+        <Power className="h-4 w-4" />
+      </button>
     </div>
   );
 }

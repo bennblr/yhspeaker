@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Ban,
   BarChart3,
@@ -56,14 +56,19 @@ import { cn, formatDate } from '../lib/utils';
 
 type Tab = 'channels' | 'roles' | 'groups' | 'online' | 'accounts' | 'stats' | 'invite';
 
-const TABS: { id: Tab; label: string }[] = [
-  { id: 'channels', label: 'Каналы' },
-  { id: 'roles', label: 'Роли' },
-  { id: 'groups', label: 'Группы' },
-  { id: 'online', label: 'В сети' },
-  { id: 'accounts', label: 'Аккаунты' },
-  { id: 'stats', label: 'Статистика' },
-  { id: 'invite', label: 'Приглашение' },
+const TABS: {
+  id: Tab;
+  label: string;
+  description: string;
+  icon: typeof Hash;
+}[] = [
+  { id: 'channels', label: 'Каналы', description: 'Каналы, доступ и пароли', icon: Hash },
+  { id: 'roles', label: 'Роли', description: 'Права и дополнительные роли', icon: ShieldCheck },
+  { id: 'groups', label: 'Группы', description: 'Группы слушателей вещания', icon: Radio },
+  { id: 'online', label: 'В сети', description: 'Участники в сети и модерация', icon: UserCheck },
+  { id: 'accounts', label: 'Аккаунты', description: 'Аккаунты, роли и блокировки', icon: Users },
+  { id: 'stats', label: 'Статистика', description: 'Онлайн, время в сети и графики', icon: BarChart3 },
+  { id: 'invite', label: 'Приглашение', description: 'Гостевой вход, код и ссылка', icon: Shield },
 ];
 
 function formatDuration(seconds: number): string {
@@ -98,6 +103,7 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
   const serverKind = useApp((state) => state.serverKind);
   const isWorkServer = serverKind === 'work';
   const [tab, setTab] = useState<Tab>('channels');
+  const modalBodyRef = useRef<HTMLDivElement>(null);
   const [name, setName] = useState('');
   const [type, setType] = useState<ChannelType>(serverKind === 'work' ? 'text' : 'voice');
   const [channelPassword, setChannelPassword] = useState('');
@@ -523,6 +529,11 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
 
   const onlineIds = new Set(users.map((user) => user.id));
 
+  function selectTab(nextTab: Tab): void {
+    setTab(nextTab);
+    requestAnimationFrame(() => modalBodyRef.current?.scrollTo({ top: 0 }));
+  }
+
   function visibilityText(channel: Channel): string {
     if (channel.private) return `закрытый · участников: ${channel.memberIds?.length ?? 0}`;
     if (channel.guest) return 'виден всем';
@@ -535,23 +546,52 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
       onClose={onClose}
       title="Управление сервером"
       subtitle="Каналы, роли, участники, аккаунты и доступ гостей"
-      width="max-w-3xl"
-    >
-      <div className="mb-5 flex flex-wrap gap-1 rounded-xl border border-line bg-panel p-1">
-        {allowedTabs.map((item) => (
-          <button
-            key={item.id}
-            onClick={() => setTab(item.id)}
-            className={cn(
-              'flex-1 rounded-lg px-3 py-2 text-xs font-medium transition',
-              tab === item.id ? 'bg-accent text-white' : 'text-muted hover:text-slate-200',
-            )}
-          >
-            {item.label}
+      width="max-w-4xl"
+      bodyRef={modalBodyRef}
+      footer={
+        <div className="flex justify-end">
+          <button className="btn-primary px-5" onClick={onClose}>
+            Готово
           </button>
-        ))}
-      </div>
+        </div>
+      }
+    >
+      <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
+        <nav
+          aria-label="Разделы управления сервером"
+          className="flex gap-1.5 overflow-x-auto pb-1 sm:sticky sm:top-0 sm:w-52 sm:shrink-0 sm:flex-col sm:overflow-visible sm:pb-0"
+        >
+          {allowedTabs.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => selectTab(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={cn(
+                  'flex shrink-0 items-center gap-2 rounded-lg border px-3 py-2 text-left transition sm:w-full',
+                  active
+                    ? 'border-accent/40 bg-accent/15 text-slate-100'
+                    : 'border-transparent text-muted hover:bg-panel3 hover:text-slate-200',
+                )}
+              >
+                <Icon
+                  className={cn('h-4 w-4 shrink-0', active ? 'text-accent' : 'text-muted')}
+                />
+                <span className="min-w-0">
+                  <span className="block text-xs font-medium">{item.label}</span>
+                  <span className="hidden text-[10px] leading-snug text-muted sm:block">
+                    {item.description}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </nav>
 
+        <div className="min-w-0 flex-1 space-y-5">
       {tab === 'channels' && (
         <div className="space-y-5">
           <div className="rounded-xl border border-line bg-panel/60 p-4">
@@ -1581,6 +1621,8 @@ export function AdminModal({ open, onClose }: { open: boolean; onClose: () => vo
           </div>
         </div>
       )}
+        </div>
+      </div>
     </Modal>
   );
 }

@@ -20,7 +20,7 @@ import type {
   UserSidebarPrefs,
   VoiceContext,
 } from '@tsds/shared';
-import { DEFAULT_NOTIFICATION_PREFS, DEFAULT_USER_SIDEBAR_PREFS } from '@tsds/shared';
+import { DEFAULT_NOTIFICATION_PREFS, DEFAULT_USER_SIDEBAR_PREFS, USER_SIDEBAR_PREFS_VERSION } from '@tsds/shared';
 import { loadSettings, saveSettings, MAX_USER_VOLUME, type MicSettings } from './settings';
 import { getSocket } from './socket';
 import { applyTheme, loadTheme, saveTheme } from './theme';
@@ -30,7 +30,9 @@ import {
   type ScreenQualityId,
 } from './screenShare';
 import {
+  CHANNEL_CHAT_DEFAULT_WIDTH,
   SIDEBAR_DEFAULT_WIDTH,
+  clampChannelChatWidth,
   clampSidebarWidth,
   defaultSidebarPrefs,
   hasSidebarCustomization,
@@ -123,6 +125,7 @@ export interface AppState {
   sidebarCollapsed: Record<string, boolean>;
   channelOrder: string[];
   sidebarWidth: number;
+  chatWidth: number;
   sidebarHidden: boolean;
   sidebarDensity: SidebarDensity;
   favoriteChannels: string[];
@@ -183,6 +186,7 @@ export interface AppState {
   ) => void;
   assignChannelToSection: (channelId: string, sectionId: string | null) => void;
   setSidebarWidth: (width: number) => void;
+  setChatWidth: (width: number) => void;
   setSidebarHidden: (hidden: boolean) => void;
   setSidebarDensity: (density: SidebarDensity) => void;
   setSidebarFilter: (filter: SidebarFilter) => void;
@@ -238,9 +242,11 @@ let toastSeq = 0;
 
 function sidebarPrefsOfState(state: AppState): UserSidebarPrefs {
   return {
+    version: USER_SIDEBAR_PREFS_VERSION,
     collapsed: { ...state.sidebarCollapsed },
     order: [...state.channelOrder],
     width: state.sidebarWidth,
+    chatWidth: state.chatWidth,
     favorites: [...state.favoriteChannels],
     favoriteDms: [...state.favoriteDms],
     mutedChannels: [...state.mutedChannels],
@@ -258,6 +264,7 @@ function sidebarFieldsOfPrefs(prefs: UserSidebarPrefs): Partial<AppState> {
     sidebarCollapsed: { ...prefs.collapsed },
     channelOrder: [...prefs.order],
     sidebarWidth: prefs.width,
+    chatWidth: prefs.chatWidth,
     favoriteChannels: [...prefs.favorites],
     favoriteDms: [...prefs.favoriteDms],
     mutedChannels: [...prefs.mutedChannels],
@@ -367,8 +374,9 @@ export const useApp = create<AppState>((set, get) => ({
   sidebarCollapsed: defaultSidebarPrefs().collapsed,
   channelOrder: [],
   sidebarWidth: SIDEBAR_DEFAULT_WIDTH,
+  chatWidth: CHANNEL_CHAT_DEFAULT_WIDTH,
   sidebarHidden: false,
-  sidebarDensity: 'comfortable',
+  sidebarDensity: DEFAULT_USER_SIDEBAR_PREFS.density,
   favoriteChannels: [],
   favoriteDms: [],
   mutedChannels: [],
@@ -709,6 +717,7 @@ export const useApp = create<AppState>((set, get) => ({
   collapseAllSections: () => {
     const state = get();
     const keys = [
+      'dm',
       'favorites',
       'drafts',
       'voice',
@@ -778,6 +787,12 @@ export const useApp = create<AppState>((set, get) => ({
     const next = clampSidebarWidth(width);
     if (next === get().sidebarWidth) return;
     commitSidebarPrefs(set, get, { width: next });
+  },
+
+  setChatWidth: (width) => {
+    const next = clampChannelChatWidth(width);
+    if (next === get().chatWidth) return;
+    commitSidebarPrefs(set, get, { chatWidth: next });
   },
 
   setSidebarHidden: (hidden) => {
@@ -1107,8 +1122,9 @@ export const useApp = create<AppState>((set, get) => ({
       sidebarCollapsed: defaultSidebarPrefs().collapsed,
       channelOrder: [],
       sidebarWidth: SIDEBAR_DEFAULT_WIDTH,
+      chatWidth: CHANNEL_CHAT_DEFAULT_WIDTH,
       sidebarHidden: false,
-      sidebarDensity: 'comfortable',
+      sidebarDensity: DEFAULT_USER_SIDEBAR_PREFS.density,
       favoriteChannels: [],
       favoriteDms: [],
       mutedChannels: [],

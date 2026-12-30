@@ -6,6 +6,7 @@ export interface PlatformServer {
   id: string;
   name: string;
   domains: string[];
+  primaryDomain?: string;
   httpPort: number;
   rtcMinPort: number;
   rtcMaxPort: number;

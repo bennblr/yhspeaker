@@ -49,6 +49,7 @@ import {
   activeStatus,
   hasPermission,
   type Channel,
+  type DmConversation,
   type DmParticipant,
   type OnlineUser,
 } from '@tsds/shared';
@@ -56,6 +57,7 @@ import { Avatar } from './Avatar';
 import { LabelBadge } from './LabelBadge';
 import { StatusEmoji } from './StatusBadge';
 import { OnlineModal } from './OnlineModal';
+import { Modal } from './Modal';
 import { SidebarVoiceBar } from './SidebarVoiceBar';
 import { UserMenu } from './UserMenu';
 import { ChannelContextMenu } from './ChannelContextMenu';
@@ -649,8 +651,11 @@ function ChannelRow({
 function SectionTitle({
   children,
   badge,
+  badgeTone = 'muted',
   collapsed,
   onToggle,
+  onOpen,
+  openTitle = 'Открыть',
   onAdd,
   addTitle = 'Создать канал',
   onRename,
@@ -658,8 +663,11 @@ function SectionTitle({
 }: {
   children: ReactNode;
   badge?: string | number;
+  badgeTone?: 'muted' | 'accent';
   collapsed: boolean;
   onToggle: () => void;
+  onOpen?: () => void;
+  openTitle?: string;
   onAdd?: () => void;
   addTitle?: string;
   onRename?: () => void;
@@ -684,12 +692,28 @@ function SectionTitle({
           {children}
         </span>
         {badge !== undefined && badge !== '' && badge !== 0 && (
-          <span className="shrink-0 rounded-full bg-panel3 px-1.5 py-0.5 text-[9px] font-semibold leading-none text-muted">
+          <span
+            className={cn(
+              'shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold leading-none',
+              badgeTone === 'accent' ? 'bg-accent text-white' : 'bg-panel3 text-muted',
+            )}
+          >
             {badge}
           </span>
         )}
       </button>
       <div className="flex shrink-0 items-center gap-0.5">
+        {onOpen && (
+          <button
+            type="button"
+            onClick={onOpen}
+            className="rounded p-1 text-muted transition hover:bg-panel3 hover:text-slate-100"
+            title={openTitle}
+            aria-label={openTitle}
+          >
+            <MessageCircle className="h-3.5 w-3.5" />
+          </button>
+        )}
         {onRename && (
           <button
             type="button"
@@ -809,6 +833,8 @@ export function Sidebar({
   const [overChannelId, setOverChannelId] = useState<string | null>(null);
   const [onlineOpen, setOnlineOpen] = useState(false);
   const [settingsChannel, setSettingsChannel] = useState<Channel | null>(null);
+  const [sectionEditor, setSectionEditor] = useState<{ id: string | null } | null>(null);
+  const [sectionName, setSectionName] = useState('');
   const [dragChannel, setDragChannel] = useState<{ id: string; type: Channel['type'] } | null>(
     null,
   );
@@ -1045,6 +1071,15 @@ export function Sidebar({
     return true;
   }
 
+  function hasUnreadMessages(channel: Channel): boolean {
+    if (mutedChannels.includes(channel.id)) return false;
+    return (unread[channel.id] ?? 0) > 0 || (mentionUnread[channel.id] ?? 0) > 0;
+  }
+
+  function dmUnreadCount(conversation: DmConversation): number {
+    return dmUnread[conversation.peer.id] ?? conversation.unread ?? 0;
+  }
+
   function renderChannelRow(channel: Channel, favoriteRow = false): ReactNode {
     const inChannel = users.filter((user) => user.channelId === channel.id);
     const conference = isWorkServer && channel.type === 'text' ? inChannel : [];
@@ -1072,6 +1107,35 @@ export function Sidebar({
     );
   }
 
+  function renderDmRow(conversation: DmConversation): ReactNode {
+    const peer = conversation.peer;
+    const live = users.find((user) => user.id === peer.id);
+    const unreadCount = dmUnreadCount(conversation);
+    const active = dmOpen && dmPeer?.id === peer.id;
+    return (
+      <button
+        key={peer.id}
+        type="button"
+        onClick={() => {
+          openDirectChat(peer);
+          onNavigate?.();
+        }}
+        className={cn('sidebar-item w-full', active && 'sidebar-item-active')}
+        title={`${peer.displayName} · личные сообщения`}
+      >
+        <Avatar id={peer.id} name={peer.displayName} size="xs" />
+        <span className="min-w-0 flex-1 truncate">{peer.displayName}</span>
+        <StatusEmoji status={live ? live.status : peer.status} className="text-[11px]" />
+        <LabelBadge label={live?.label ?? peer.label} />
+        {unreadCount > 0 && (
+          <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+            {unreadCount > 99 ? '99+' : unreadCount}
+          </span>
+        )}
+      </button>
+    );
+  }
+
   const favoriteChannelItems = favoriteChannels
     .map((id) => channels.find((channel) => channel.id === id))
     .filter((channel): channel is Channel => Boolean(channel));
@@ -1094,6 +1158,25 @@ export function Sidebar({
 
   const filteredVoice = defaultVoice.filter(matchesFilter);
   const filteredText = defaultText.filter(matchesFilter);
+  const unreadFilteredVoice = filteredVoice.filter(hasUnreadMessages);
+  const unreadFilteredText = filteredText.filter(hasUnreadMessages);
+  const dmCollapsed = sidebarCollapsed.dm !== false;
+  const filteredDms = dmConversations.filter((conversation) => {
+    if (sidebarFilter === 'all' || sidebarFilter === 'favorites') return true;
+    if (sidebarFilter === 'unread' || sidebarFilter === 'mentions') {
+      return dmUnreadCount(conversation) > 0;
+    }
+    return true;
+  });
+  const visibleDms = dmCollapsed
+    ? filteredDms.filter((conversation) => dmUnreadCount(conversation) > 0)
+    : filteredDms;
+  const favoriteUnreadChannels = favoriteChannelItems.filter(hasUnreadMessages);
+  const favoriteUnreadDms = favoriteDmItems.filter((peer) => (dmUnread[peer.id] ?? 0) > 0);
+  const favoriteVisibleChannels = sidebarCollapsed.favorites
+    ? favoriteUnreadChannels
+    : favoriteChannelItems;
+  const favoriteVisibleDms = sidebarCollapsed.favorites ? favoriteUnreadDms : favoriteDmItems;
   const showFavorites =
     sidebarFilter === 'favorites' ||
     (sidebarFilter === 'all' && (favoriteChannelItems.length > 0 || favoriteDmItems.length > 0));
@@ -1175,19 +1258,34 @@ export function Sidebar({
     onNavigate?.();
   }
 
-  function addSection(): void {
-    const name = window.prompt('Название нового раздела');
-    if (!name?.trim()) return;
-    const id = createSection(name);
-    if (id) {
-      setSidebarFilter('all');
-      if (sidebarCollapsed[id]) toggleSidebarSection(id);
-    }
+  function openCreateSection(): void {
+    setSectionName('');
+    setSectionEditor({ id: null });
   }
 
-  function promptRenameSection(sectionId: string, currentName: string): void {
-    const next = window.prompt('Переименовать раздел', currentName);
-    if (next?.trim()) renameSection(sectionId, next);
+  function openRenameSection(sectionId: string, currentName: string): void {
+    setSectionName(currentName);
+    setSectionEditor({ id: sectionId });
+  }
+
+  function closeSectionEditor(): void {
+    setSectionEditor(null);
+    setSectionName('');
+  }
+
+  function submitSection(): void {
+    const trimmed = sectionName.trim();
+    if (!trimmed || !sectionEditor) return;
+    if (sectionEditor.id) {
+      renameSection(sectionEditor.id, trimmed);
+    } else {
+      const id = createSection(trimmed);
+      if (id) {
+        setSidebarFilter('all');
+        if (sidebarCollapsed[id]) toggleSidebarSection(id);
+      }
+    }
+    closeSectionEditor();
   }
 
   function confirmDeleteSection(sectionId: string, name: string): void {
@@ -1327,45 +1425,11 @@ export function Sidebar({
             onOpenDiscussions();
             onNavigate?.();
           }}
-          className="sidebar-item mb-0.5 mt-0.5 w-full"
+          className="sidebar-item mb-1 mt-0.5 w-full"
           title="Обсуждения и ветки с ответами"
         >
           <MessageSquare className="h-4 w-4 shrink-0" />
           <span className="min-w-0 flex-1 truncate text-left">Обсуждения</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            openDmScreen();
-            onNavigate?.();
-          }}
-          onDragOver={(event) => {
-            if (favDrag?.kind === 'dm') {
-              event.preventDefault();
-              event.dataTransfer.dropEffect = 'move';
-            }
-          }}
-          onDrop={(event) => {
-            if (favDrag?.kind !== 'dm') return;
-            event.preventDefault();
-            const id = favDrag.id;
-            setFavDrag(null);
-            setFavOver(null);
-            toggleFavoriteDm(id);
-          }}
-          className={cn(
-            'sidebar-item mb-1 mt-0.5 w-full',
-            dmOpen && 'sidebar-item-active',
-          )}
-          title="Личные чаты"
-        >
-          <MessageCircle className="h-4 w-4 shrink-0" />
-          <span className="min-w-0 flex-1 truncate text-left">Личные чаты</span>
-          {dmUnreadTotal > 0 && (
-            <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
-              {dmUnreadTotal > 99 ? '99+' : dmUnreadTotal}
-            </span>
-          )}
         </button>
 
         <div className="mt-1 flex items-center gap-1 px-0.5">
@@ -1427,6 +1491,51 @@ export function Sidebar({
         )}
 
         <DragContext.Provider value={dragState}>
+          {sidebarFilter !== 'favorites' && (
+            <div
+              onDragOver={(event) => {
+                if (favDrag?.kind === 'dm') {
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                }
+              }}
+              onDrop={(event) => {
+                if (favDrag?.kind !== 'dm') return;
+                event.preventDefault();
+                const id = favDrag.id;
+                setFavDrag(null);
+                setFavOver(null);
+                toggleFavoriteDm(id);
+              }}
+            >
+              <SectionTitle
+                collapsed={dmCollapsed}
+                onToggle={() => toggleSidebarSection('dm')}
+                badge={
+                  dmUnreadTotal > 0 ? (dmUnreadTotal > 99 ? '99+' : dmUnreadTotal) : undefined
+                }
+                badgeTone="accent"
+                onOpen={() => {
+                  openDmScreen();
+                  onNavigate?.();
+                }}
+                openTitle="Открыть личные чаты"
+              >
+                Личные чаты
+              </SectionTitle>
+              {visibleDms.length > 0 && (
+                <div className="space-y-0.5">
+                  {visibleDms.map((conversation) => renderDmRow(conversation))}
+                </div>
+              )}
+              {!dmCollapsed && filteredDms.length === 0 && (
+                <p className="px-2 py-2 text-[11px] text-muted">
+                  {dmConversations.length === 0 ? 'Личных чатов пока нет' : 'Нет подходящих чатов'}
+                </p>
+              )}
+            </div>
+          )}
+
           {showFavorites && (
             <>
               <SectionTitle
@@ -1436,7 +1545,9 @@ export function Sidebar({
               >
                 Избранное
               </SectionTitle>
-              {!sidebarCollapsed.favorites && (
+              {(!sidebarCollapsed.favorites ||
+                favoriteVisibleChannels.length > 0 ||
+                favoriteVisibleDms.length > 0) && (
                 <div
                   className="space-y-0.5 rounded-lg"
                   onDragOver={(event) => {
@@ -1447,8 +1558,8 @@ export function Sidebar({
                   }}
                   onDrop={handleFavoritesDrop}
                 >
-                  {favoriteChannelItems.map((channel) => renderChannelRow(channel, true))}
-                  {favoriteDmItems.map((peer) => {
+                  {favoriteVisibleChannels.map((channel) => renderChannelRow(channel, true))}
+                  {favoriteVisibleDms.map((peer) => {
                     const dragging = favDrag?.kind === 'dm' && favDrag.id === peer.id;
                     const dropBefore =
                       favOver?.kind === 'dm' &&
@@ -1638,10 +1749,12 @@ export function Sidebar({
               >
                 Голосовые каналы
               </SectionTitle>
-              {!sidebarCollapsed.voice && (
+              {(!sidebarCollapsed.voice || unreadFilteredVoice.length > 0) && (
                 <div className="space-y-0.5">
-                  {filteredVoice.map((channel) => renderChannelRow(channel))}
-                  {isFiltered && filteredVoice.length === 0 && (
+                  {(sidebarCollapsed.voice ? unreadFilteredVoice : filteredVoice).map((channel) =>
+                    renderChannelRow(channel),
+                  )}
+                  {!sidebarCollapsed.voice && isFiltered && filteredVoice.length === 0 && (
                     <p className="px-2 py-2 text-[11px] text-muted">Нет подходящих каналов</p>
                   )}
                 </div>
@@ -1659,10 +1772,12 @@ export function Sidebar({
                 >
                   {isWorkServer ? 'Чаты' : 'Текстовые каналы'}
                 </SectionTitle>
-                {!sidebarCollapsed.text && (
+                {(!sidebarCollapsed.text || unreadFilteredText.length > 0) && (
                   <div className="space-y-0.5">
-                    {filteredText.map((channel) => renderChannelRow(channel))}
-                    {isFiltered && filteredText.length === 0 && (
+                    {(sidebarCollapsed.text ? unreadFilteredText : filteredText).map((channel) =>
+                      renderChannelRow(channel),
+                    )}
+                    {!sidebarCollapsed.text && isFiltered && filteredText.length === 0 && (
                       <p className="px-2 py-2 text-[11px] text-muted">Нет подходящих каналов</p>
                     )}
                   </div>
@@ -1678,21 +1793,23 @@ export function Sidebar({
               } else if (isFiltered && filtered.length === 0) {
                 return null;
               }
+              const collapsed = Boolean(sidebarCollapsed[section.id]);
+              const unread = filtered.filter(hasUnreadMessages);
               return (
                 <div key={section.id} {...sectionDropHandlers(section.id)}>
                   <SectionTitle
-                    collapsed={Boolean(sidebarCollapsed[section.id])}
+                    collapsed={collapsed}
                     onToggle={() => toggleSidebarSection(section.id)}
                     badge={sectionChannels.length}
-                    onRename={() => promptRenameSection(section.id, section.name)}
+                    onRename={() => openRenameSection(section.id, section.name)}
                     onDelete={() => confirmDeleteSection(section.id, section.name)}
                   >
                     {section.name}
                   </SectionTitle>
-                  {!sidebarCollapsed[section.id] && (
+                  {(!collapsed || unread.length > 0) && (
                     <div className="space-y-0.5">
-                      {filtered.map((channel) => renderChannelRow(channel))}
-                      {filtered.length === 0 && (
+                      {(collapsed ? unread : filtered).map((channel) => renderChannelRow(channel))}
+                      {!collapsed && filtered.length === 0 && (
                         <p className="rounded-lg border border-dashed border-line px-2 py-2 text-center text-[10px] leading-relaxed text-muted">
                           Перетащите сюда канал или выберите раздел в меню канала
                         </p>
@@ -1703,7 +1820,7 @@ export function Sidebar({
               );
             })}
 
-          {sidebarFilter !== 'favorites' && noFilteredChannels && isFiltered && (
+          {sidebarFilter !== 'favorites' && noFilteredChannels && isFiltered && filteredDms.length === 0 && (
             <p className="px-2 py-8 text-center text-xs leading-relaxed text-muted">
               {sidebarFilter === 'unread'
                 ? 'Нет непрочитанных каналов. Все сообщения прочитаны.'
@@ -1724,7 +1841,7 @@ export function Sidebar({
           {sidebarFilter !== 'favorites' && (
             <button
               type="button"
-              onClick={addSection}
+              onClick={openCreateSection}
               className="sidebar-item mt-2 w-full border border-dashed border-line text-muted hover:border-accent/40 hover:text-slate-200"
               title="Создать свой раздел каналов"
             >
@@ -1734,6 +1851,51 @@ export function Sidebar({
           )}
         </DragContext.Provider>
       </div>
+
+      <Modal
+        open={sectionEditor !== null}
+        onClose={closeSectionEditor}
+        title={sectionEditor?.id ? 'Переименовать раздел' : 'Новый раздел'}
+        subtitle={
+          sectionEditor?.id
+            ? 'Введите новое название раздела каналов'
+            : 'Раздел поможет собрать каналы в удобную группу'
+        }
+        width="max-w-md"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button type="button" className="btn-ghost h-9 px-4 text-xs" onClick={closeSectionEditor}>
+              Отмена
+            </button>
+            <button
+              type="button"
+              className="btn-primary h-9 px-4 text-xs"
+              onClick={submitSection}
+              disabled={!sectionName.trim()}
+            >
+              {sectionEditor?.id ? 'Сохранить' : 'Создать раздел'}
+            </button>
+          </div>
+        }
+      >
+        <label className="block">
+          <span className="label">Название раздела</span>
+          <input
+            className="input"
+            value={sectionName}
+            onChange={(event) => setSectionName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                submitSection();
+              }
+            }}
+            placeholder="Например, работа"
+            maxLength={60}
+            autoFocus
+          />
+        </label>
+      </Modal>
 
       <SidebarVoiceBar />
       <OnlineModal

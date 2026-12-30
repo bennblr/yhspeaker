@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -7,6 +7,9 @@ import {
   Headphones,
   Lock,
   LogOut,
+  MessageSquare,
+  MessageSquareDot,
+  PanelRightClose,
   PhoneCall,
   Users,
   Volume2,
@@ -18,6 +21,12 @@ import { TopBarActions } from './TopBarActions';
 import { BroadcastBanner, VoiceStage } from './VoiceStage';
 import { useApp } from '../lib/store';
 import { joinVoice, leaveVoice } from '../lib/actions';
+import {
+  CHANNEL_CHAT_DEFAULT_WIDTH,
+  CHANNEL_CHAT_MAX_WIDTH,
+  CHANNEL_CHAT_MIN_WIDTH,
+  clampChannelChatWidth,
+} from '../lib/sidebarPrefs';
 import { desktop } from '../lib/desktop';
 import { cn } from '../lib/utils';
 
@@ -84,6 +93,11 @@ export function ChannelView({
   const users = useApp((state) => state.users);
   const serverKind = useApp((state) => state.serverKind);
   const voiceChannelId = useApp((state) => state.voice.channelId);
+  const chatWidth = useApp((state) => state.chatWidth);
+  const setChatWidth = useApp((state) => state.setChatWidth);
+  const meId = useApp((state) => state.me?.id);
+  const loadedMessages = useApp((state) => state.messages[channel.id]);
+  const storedMessageCount = useApp((state) => state.messageCounts[channel.id]);
   const connected = voiceChannelId === channel.id;
   const inChannel = users.filter((user) => user.channelId === channel.id);
   const isVoice = channel.type === 'voice';
@@ -91,7 +105,85 @@ export function ChannelView({
   const conferenceActive = isWorkChat && inChannel.length > 0;
   const Icon = channel.private ? Lock : isWorkChat ? Headphones : isVoice ? Volume2 : Hash;
   const [chatExpanded, setChatExpanded] = useState(false);
+  const initialMessageCountRef = useRef(storedMessageCount ?? loadedMessages?.length ?? 0);
+  const [chatCollapsed, setChatCollapsed] = useState(() => initialMessageCountRef.current === 0);
+  const [chatUnread, setChatUnread] = useState(0);
+  const [chatResizeWidth, setChatResizeWidth] = useState<number | null>(null);
+  const knownMessageIdsRef = useRef<Set<string>>(new Set());
+  const messagesInitializedRef = useRef(false);
   const privateMembers = channel.memberIds?.length ?? 0;
+
+  useEffect(() => {
+    if (!loadedMessages) return;
+    const known = knownMessageIdsRef.current;
+    if (!messagesInitializedRef.current) {
+      messagesInitializedRef.current = true;
+      for (const message of loadedMessages) known.add(message.id);
+      if (chatCollapsed && initialMessageCountRef.current === 0 && loadedMessages.length > 0) {
+        const incoming = meId
+          ? loadedMessages.filter((message) => message.userId !== meId)
+          : loadedMessages;
+        if (incoming.length > 0) setChatUnread(incoming.length);
+      }
+      return;
+    }
+    const added = loadedMessages.filter((message) => !known.has(message.id));
+    if (added.length === 0) return;
+    for (const message of loadedMessages) known.add(message.id);
+    if (chatCollapsed) {
+      const incoming = meId ? added.filter((message) => message.userId !== meId) : added;
+      if (incoming.length > 0) setChatUnread((count) => count + incoming.length);
+    } else {
+      setChatUnread(0);
+    }
+  }, [loadedMessages, chatCollapsed, meId]);
+
+  const currentChatWidth = chatResizeWidth ?? chatWidth;
+
+  function expandChannelChat(): void {
+    setChatCollapsed(false);
+    setChatUnread(0);
+    setChatExpanded(false);
+  }
+
+  function collapseChannelChat(): void {
+    setChatCollapsed(true);
+    setChatExpanded(false);
+  }
+
+  function startChatResize(event: React.PointerEvent<HTMLDivElement>): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = currentChatWidth;
+    const body = document.body;
+    const previousCursor = body.style.cursor;
+    const previousSelect = body.style.userSelect;
+    body.style.cursor = 'col-resize';
+    body.style.userSelect = 'none';
+    const nextWidth = (clientX: number) =>
+      clampChannelChatWidth(startWidth + startX - clientX);
+    const move = (moveEvent: PointerEvent) => setChatResizeWidth(nextWidth(moveEvent.clientX));
+    const cleanup = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', cancel);
+      body.style.cursor = previousCursor;
+      body.style.userSelect = previousSelect;
+    };
+    const finish = (upEvent: PointerEvent) => {
+      cleanup();
+      setChatResizeWidth(null);
+      setChatWidth(nextWidth(upEvent.clientX));
+    };
+    const cancel = () => {
+      cleanup();
+      setChatResizeWidth(null);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', cancel);
+  }
   const headerSubtitle = channel.private
     ? `Закрытый ${isVoice ? 'голосовой канал' : isWorkChat ? 'чат' : 'канал'} · участников: ${privateMembers}${connected ? ' · вы подключены' : ''}`
     : isVoice
@@ -175,7 +267,10 @@ export function ChannelView({
           </div>
           <button
             type="button"
-            onClick={() => setChatExpanded(true)}
+            onClick={() => {
+              setChatExpanded(true);
+              setChatUnread(0);
+            }}
             aria-label="Открыть чат канала на весь экран"
             className="flex shrink-0 items-center gap-2 border-t border-line bg-panel/60 px-4 py-3 text-xs font-semibold text-slate-300 transition hover:bg-panel2 lg:hidden"
           >
@@ -186,28 +281,111 @@ export function ChannelView({
               <ChevronUp className="h-3.5 w-3.5" />
             </span>
           </button>
-          <div
-            className={cn(
-              'flex min-h-0 flex-col border-line lg:static lg:h-auto lg:w-[360px] lg:shrink-0 lg:border-l lg:border-t-0',
-              chatExpanded
-                ? 'fixed inset-0 z-40 bg-bg lg:bg-panel/40'
-                : 'hidden bg-panel/40 lg:flex',
-            )}
-          >
-            <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-3">
-              <Hash className="h-3.5 w-3.5 text-muted" />
-              <span className="text-xs font-semibold text-slate-300">Чат канала</span>
+          {(!chatCollapsed || chatExpanded) && (
+            <div
+              className={cn(
+                'relative flex min-h-0 flex-col border-line lg:static lg:h-auto lg:shrink-0 lg:border-l lg:border-t-0',
+                chatExpanded
+                  ? 'fixed inset-0 z-40 bg-bg lg:bg-panel/40'
+                  : 'hidden bg-panel/40 lg:flex',
+              )}
+              style={
+                chatExpanded
+                  ? undefined
+                  : { width: currentChatWidth, maxWidth: 'calc(100vw - 420px)' }
+              }
+            >
+              <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-3">
+                <Hash className="h-3.5 w-3.5 text-muted" />
+                <span className="text-xs font-semibold text-slate-300">Чат канала</span>
+                <div className="ml-auto flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setChatExpanded(false)}
+                    aria-label="Свернуть чат"
+                    className="icon-btn h-8 w-8 lg:hidden"
+                  >
+                    <ChevronDown className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={collapseChannelChat}
+                    aria-label="Свернуть чат канала"
+                    title="Свернуть чат канала"
+                    className="icon-btn hidden h-8 w-8 lg:inline-flex"
+                  >
+                    <PanelRightClose className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+              <Chat channelId={channel.id} placeholder={`Сообщение в «${channel.name}»`} />
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Изменить ширину чата канала"
+                aria-valuemin={CHANNEL_CHAT_MIN_WIDTH}
+                aria-valuemax={CHANNEL_CHAT_MAX_WIDTH}
+                aria-valuenow={currentChatWidth}
+                tabIndex={0}
+                onPointerDown={startChatResize}
+                onDoubleClick={() => setChatWidth(CHANNEL_CHAT_DEFAULT_WIDTH)}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowLeft') {
+                    event.preventDefault();
+                    setChatWidth(currentChatWidth + 16);
+                  } else if (event.key === 'ArrowRight') {
+                    event.preventDefault();
+                    setChatWidth(currentChatWidth - 16);
+                  } else if (event.key === 'Home') {
+                    event.preventDefault();
+                    setChatWidth(CHANNEL_CHAT_DEFAULT_WIDTH);
+                  }
+                }}
+                title="Потяните, чтобы изменить ширину · двойной клик — вернуть по умолчанию"
+                className={cn(
+                  'group absolute -left-[3px] top-0 bottom-0 z-20 hidden w-[6px] cursor-col-resize touch-none outline-none lg:block',
+                  chatResizeWidth !== null && 'bg-accent/20',
+                )}
+              >
+                <span className="pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-transparent transition group-hover:bg-accent/60 group-focus-visible:bg-accent/60" />
+              </div>
+            </div>
+          )}
+          {chatCollapsed && !chatExpanded && (
+            <div className="hidden w-12 shrink-0 flex-col items-center border-l border-line bg-panel/60 pt-3 lg:flex">
               <button
                 type="button"
-                onClick={() => setChatExpanded(false)}
-                aria-label="Свернуть чат"
-                className="icon-btn ml-auto h-8 w-8 lg:hidden"
+                onClick={expandChannelChat}
+                aria-label={
+                  chatUnread > 0
+                    ? `Открыть чат канала, новых сообщений: ${chatUnread}`
+                    : 'Открыть чат канала'
+                }
+                title={
+                  chatUnread > 0
+                    ? `Новые сообщения в чате канала (${chatUnread})`
+                    : 'Открыть чат канала'
+                }
+                className={cn(
+                  'relative flex h-10 w-10 items-center justify-center rounded-xl border transition',
+                  chatUnread > 0
+                    ? 'border-accent/50 bg-accent/15 text-accent shadow-glow'
+                    : 'border-line bg-panel2 text-muted hover:border-accent/30 hover:text-slate-100',
+                )}
               >
-                <ChevronDown className="h-4 w-4" />
+                {chatUnread > 0 ? (
+                  <MessageSquareDot className="h-4 w-4" />
+                ) : (
+                  <MessageSquare className="h-4 w-4" />
+                )}
+                {chatUnread > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 animate-pulse-soft items-center justify-center rounded-full bg-accent px-1 text-[9px] font-bold leading-none text-white">
+                    {chatUnread > 9 ? '9+' : chatUnread}
+                  </span>
+                )}
               </button>
             </div>
-            <Chat channelId={channel.id} placeholder={`Сообщение в «${channel.name}»`} />
-          </div>
+          )}
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">

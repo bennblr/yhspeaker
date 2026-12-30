@@ -297,10 +297,14 @@ export interface CustomChannelSection {
 }
 
 // Личные настройки сайдбара синхронизируются между устройствами через аккаунт.
+export const USER_SIDEBAR_PREFS_VERSION = 3;
+
 export interface UserSidebarPrefs {
+  version?: number;
   collapsed: Record<string, boolean>;
   order: string[];
   width: number;
+  chatWidth: number;
   favorites: string[];
   favoriteDms: string[];
   mutedChannels: string[];
@@ -310,14 +314,16 @@ export interface UserSidebarPrefs {
 }
 
 export const DEFAULT_USER_SIDEBAR_PREFS: UserSidebarPrefs = {
-  collapsed: { dm: false, voice: false, text: false },
+  version: USER_SIDEBAR_PREFS_VERSION,
+  collapsed: { dm: true, voice: false, text: false },
   order: [],
   width: 272,
+  chatWidth: 360,
   favorites: [],
   favoriteDms: [],
   mutedChannels: [],
   hidden: false,
-  density: 'comfortable',
+  density: 'compact',
   sections: [],
 };
 

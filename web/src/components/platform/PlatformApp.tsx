@@ -1485,14 +1485,14 @@ export function PlatformApp() {
             />
             <p className="text-[11px] leading-relaxed text-muted">
               Передайте эти данные администратору сервера. Он сможет войти на{' '}
-              {credentialsFor?.domains[0] ? (
+              {(credentialsFor?.primaryDomain || credentialsFor?.domains[0]) ? (
                 <a
-                  href={publicUrl(credentialsFor.domains[0])}
+                  href={publicUrl(credentialsFor.primaryDomain || credentialsFor.domains[0])}
                   target="_blank"
                   rel="noreferrer"
                   className="text-accent hover:underline"
                 >
-                  {credentialsFor.domains[0]}
+                  {credentialsFor.primaryDomain || credentialsFor.domains[0]}
                 </a>
               ) : (
                 'привязанный домен'
