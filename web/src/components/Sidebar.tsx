@@ -1165,8 +1165,12 @@ export function Sidebar({
       .filter((channel): channel is Channel => Boolean(channel)),
   }));
 
-  const filteredVoice = defaultVoice.filter(matchesFilter);
-  const filteredText = defaultText.filter(matchesFilter);
+  const filteredVoice = defaultVoice
+    .filter((channel) => !(sidebarFilter === 'all' && favoriteChannels.includes(channel.id)))
+    .filter(matchesFilter);
+  const filteredText = defaultText
+    .filter((channel) => !(sidebarFilter === 'all' && favoriteChannels.includes(channel.id)))
+    .filter(matchesFilter);
   const unreadFilteredVoice = filteredVoice.filter(hasUnreadMessages);
   const unreadFilteredText = filteredText.filter(hasUnreadMessages);
   const dmCollapsed = sidebarCollapsed.dm !== false;
@@ -1760,7 +1764,7 @@ export function Sidebar({
               </p>
             )}
 
-          {sidebarFilter !== 'favorites' && !isWorkServer && (filteredVoice.length > 0 || !isFiltered) && (
+          {sidebarFilter !== 'favorites' && !isWorkServer && (filteredVoice.length > 0 || (!isFiltered && defaultVoice.length === 0)) && (
             <div {...sectionDropHandlers(null)}>
               <SectionTitle
                 collapsed={sidebarCollapsed.voice}
@@ -1783,7 +1787,7 @@ export function Sidebar({
           )}
 
           {sidebarFilter !== 'favorites' &&
-            (filteredText.length > 0 || !isFiltered || isWorkServer) && (
+            (isWorkServer || filteredText.length > 0 || (!isFiltered && defaultText.length === 0)) && (
               <div {...sectionDropHandlers(null)}>
                 <SectionTitle
                   collapsed={sidebarCollapsed.text}
@@ -1807,10 +1811,14 @@ export function Sidebar({
 
           {sidebarFilter !== 'favorites' &&
             customSectionItems.map(({ section, channels: sectionChannels }) => {
-              const filtered = sectionChannels.filter(matchesFilter);
+              const regularChannels =
+                sidebarFilter === 'all'
+                  ? sectionChannels.filter((channel) => !favoriteChannels.includes(channel.id))
+                  : sectionChannels;
+              const filtered = regularChannels.filter(matchesFilter);
               if (!isFiltered && sectionChannels.length === 0) {
                 // Пустой раздел всё равно показываем, чтобы в него можно было перетащить канал.
-              } else if (isFiltered && filtered.length === 0) {
+              } else if (filtered.length === 0) {
                 return null;
               }
               const collapsed = Boolean(sidebarCollapsed[section.id]);
@@ -1820,7 +1828,7 @@ export function Sidebar({
                   <SectionTitle
                     collapsed={collapsed}
                     onToggle={() => toggleSidebarSection(section.id)}
-                    badge={sectionChannels.length}
+                    badge={regularChannels.length}
                     onRename={() => openRenameSection(section.id, section.name)}
                     onDelete={() => confirmDeleteSection(section.id, section.name)}
                   >
