@@ -5,6 +5,7 @@ import {
   Lock,
   Menu,
   MessageCircle,
+  PanelLeftOpen,
   Radio,
   RefreshCw,
   Search,
@@ -18,6 +19,7 @@ import { ServerRail } from './components/ServerRail';
 import { ChannelView } from './components/ChannelView';
 import { AndroidDownloadBanner } from './components/AndroidDownloadBanner';
 import { DmWorkspace } from './components/DmWorkspace';
+import { TopBarActions } from './components/TopBarActions';
 import { SettingsModal } from './components/SettingsModal';
 import { AdminModal } from './components/AdminModal';
 import { ChannelPasswordModal } from './components/ChannelPasswordModal';
@@ -28,6 +30,7 @@ import { Toasts } from './components/Toasts';
 import { CredentialsDialog } from './components/CredentialsDialog';
 import { CommandPalette } from './components/CommandPalette';
 import { MentionsModal } from './components/MentionsModal';
+import { ThreadsModal } from './components/ThreadsModal';
 import { DesktopTitleBar } from './components/DesktopTitleBar';
 import { api, type PublicServerConfig } from './lib/api';
 import { useApp } from './lib/store';
@@ -58,8 +61,8 @@ import {
 import { listenPushMessages, pushNotificationTarget, syncPushSubscription } from './lib/push';
 import {
   mobile,
+  setupMobileNotifications,
   syncFcmToken,
-  syncStoredFcmToken,
 } from './lib/mobile';
 import { desktop, type BroadcastBinding, type DesktopNotifyRoute } from './lib/desktop';
 import {
@@ -203,8 +206,26 @@ export function App() {
   const dmOpen = useApp((state) => state.dmOpen);
   const dmUnread = useApp((state) => state.dmUnread);
   const mentionUnread = useApp((state) => state.mentionUnread);
+  const unread = useApp((state) => state.unread);
+  const mutedChannels = useApp((state) => state.mutedChannels);
+  const sidebarHidden = useApp((state) => state.sidebarHidden);
+  const setSidebarHidden = useApp((state) => state.setSidebarHidden);
   const dmUnreadTotal = Object.values(dmUnread).reduce((sum, value) => sum + value, 0);
-  const mentionsTotal = Object.values(mentionUnread).reduce((sum, value) => sum + value, 0);
+  const mentionsTotal = Object.entries(mentionUnread).reduce(
+    (sum, [channelId, value]) => (mutedChannels.includes(channelId) ? sum : sum + value),
+    0,
+  );
+  const unreadChannelList = channels.filter(
+    (channel) =>
+      channel.type === 'text' &&
+      !mutedChannels.includes(channel.id) &&
+      (unread[channel.id] ?? 0) > 0,
+  );
+  const firstUnreadChannel = unreadChannelList[0];
+  const unreadChannelsTotal = unreadChannelList.reduce(
+    (sum, channel) => sum + (unread[channel.id] ?? 0),
+    0,
+  );
   const unlockedChannels = useApp((state) => state.unlockedChannels);
   const settings = useApp((state) => state.settings);
   const voiceChannelId = useApp((state) => state.voice.channelId);
@@ -276,6 +297,7 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mentionsOpen, setMentionsOpen] = useState(false);
+  const [threadsOpen, setThreadsOpen] = useState(false);
   const [globalHotkeys, setGlobalHotkeys] = useState(Boolean(desktop));
 
   // Общая сессия между поддоменами: если в localStorage токена нет,
@@ -329,6 +351,8 @@ export function App() {
   useEffect(() => {
     if (!token) return;
     const socket = connectSocket(token, describeDevice());
+    const urlChannel = new URLSearchParams(window.location.search).get('channel');
+    if (urlChannel) pendingChannelRef.current = { channelId: urlChannel };
     voice.attach(socket);
     useApp.getState().setConnection('connecting');
     prevUsersRef.current = [];
@@ -337,7 +361,7 @@ export function App() {
     socket.on('connect', () => {
       useApp.getState().setConnection('online');
       void syncPushSubscription(token);
-      void syncStoredFcmToken(token);
+      void setupMobileNotifications(token);
     });
 
     socket.on('disconnect', (reason) => {
@@ -380,6 +404,11 @@ export function App() {
         pendingChannelRef.current = null;
         if (useApp.getState().channels.some((channel) => channel.id === pendingChannel.channelId)) {
           selectChannel(pendingChannel.channelId);
+          const url = new URL(window.location.href);
+          if (url.searchParams.has('channel')) {
+            url.searchParams.delete('channel');
+            window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+          }
         }
       }
       // Переподключились после перезапуска сервера или обрыва сети — возвращаемся
@@ -426,6 +455,14 @@ export function App() {
       useApp.getState().applyChannels(next);
     });
 
+    socket.on('sidebar:update', (prefs) => {
+      useApp.getState().applySidebarPrefs(prefs);
+    });
+
+    socket.on('mentionLists:update', (lists) => {
+      useApp.getState().setMentionLists(lists);
+    });
+
     socket.on('groups:update', (groups) => {
       useApp.getState().setBroadcastGroups(groups);
     });
@@ -448,6 +485,14 @@ export function App() {
 
     socket.on('chat:message', (message) => {
       useApp.getState().addMessage(message);
+    });
+
+    socket.on('chat:updated', (message) => {
+      useApp.getState().applyChatUpdate(message);
+    });
+
+    socket.on('dm:updated', (message) => {
+      useApp.getState().applyDmUpdate(message);
     });
 
     socket.on('dm:message', (message) => {
@@ -489,7 +534,8 @@ export function App() {
         return;
       }
       // В Android-приложении системное уведомление строит нативный слой.
-      // При свёрнутом окне его покажет FCM, чтобы не задваивать.
+      // В фоне его покажет служба уведомлений (поток сервера или FCM),
+      // поэтому при свёрнутом окне не дублируем.
       if (mobile?.platform === 'android') {
         if (document.visibilityState === 'visible') {
           mobile.notify({
@@ -602,6 +648,7 @@ export function App() {
       const auth = typeof socket.auth === 'object' && socket.auth ? socket.auth : {};
       socket.auth = { ...auth, token: nextToken };
       localStorage.setItem('la2speak.token', nextToken);
+      if (mobile?.platform === 'android') mobile.setNotifyAuth({ token: nextToken });
     });
 
     return () => {
@@ -683,7 +730,7 @@ export function App() {
     if (!mobile || !token) return;
     mobile.ready();
     mobile.requestNotifications();
-    void syncStoredFcmToken(token);
+    void setupMobileNotifications(token);
   }, [token]);
 
   useEffect(() => {
@@ -707,6 +754,7 @@ export function App() {
       setSidebarOpen(false);
       setPaletteOpen(false);
       setMentionsOpen(false);
+      setThreadsOpen(false);
     }
   }, [me]);
 
@@ -1256,7 +1304,7 @@ export function App() {
         <div className="h-full">
           <AuthScreen config={serverConfig} />
           {configError && !serverConfig && (
-            <div className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-danger/30 bg-[#111520]/95 px-4 py-2.5 text-xs text-slate-300 shadow-panel">
+            <div className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-danger/30 bg-panel2/95 px-4 py-2.5 text-xs text-slate-300 shadow-panel">
               <WifiOff className="h-3.5 w-3.5 text-danger" />
               Не удалось получить настройки сервера
               <button className="btn-ghost h-7 px-2 text-xs" onClick={() => setConfigAttempt((n) => n + 1)}>
@@ -1299,20 +1347,36 @@ export function App() {
         className={cn(
           'fixed inset-y-0 left-0 z-40 flex transition-transform duration-200 md:static md:z-auto md:translate-x-0',
           sidebarOpen ? 'translate-x-0' : '-translate-x-full',
+          sidebarHidden && 'md:hidden',
         )}
       >
         <ServerRail />
         <Sidebar
-          onOpenSettings={() => setSettingsOpen(true)}
           onOpenAdmin={() => setAdminOpen(true)}
           onOpenSearch={() => setPaletteOpen(true)}
           onOpenMentions={() => setMentionsOpen(true)}
+          onOpenDiscussions={() => setThreadsOpen(true)}
+          onHideSidebar={() => setSidebarHidden(true)}
           onNavigate={() => setSidebarOpen(false)}
         />
       </div>
 
+      {sidebarHidden && (
+        <div className="hidden w-10 shrink-0 flex-col items-center border-r border-line bg-panel pt-3 md:flex">
+          <button
+            type="button"
+            className="icon-btn h-8 w-8"
+            onClick={() => setSidebarHidden(false)}
+            title="Показать сайдбар"
+            aria-label="Показать сайдбар"
+          >
+            <PanelLeftOpen className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       <main className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line bg-panel px-3 md:hidden">
+        <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-panel px-3 md:hidden">
           <button
             className="icon-btn"
             onClick={() => setSidebarOpen(true)}
@@ -1347,15 +1411,9 @@ export function App() {
           >
             <Search className="h-4 w-4" />
           </button>
-          <span
-            className={cn(
-              'h-2 w-2 rounded-full',
-              connection === 'online'
-                ? 'bg-ok'
-                : connection === 'connecting'
-                  ? 'bg-warn animate-pulse-soft'
-                  : 'bg-danger',
-            )}
+          <TopBarActions
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenAdmin={() => setAdminOpen(true)}
           />
         </header>
 
@@ -1384,11 +1442,25 @@ export function App() {
         {voiceChannelId && <MobileVoiceBar />}
 
         {dmOpen ? (
-          <DmWorkspace />
+          <DmWorkspace
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenAdmin={() => setAdminOpen(true)}
+          />
         ) : activeChannel ? (
-          <ChannelView key={activeChannel.id} channel={activeChannel} />
+          <ChannelView
+            key={activeChannel.id}
+            channel={activeChannel}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenAdmin={() => setAdminOpen(true)}
+          />
         ) : (
-          <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
+          <div className="relative flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
+            <div className="absolute right-3 top-3 hidden md:block">
+              <TopBarActions
+                onOpenSettings={() => setSettingsOpen(true)}
+                onOpenAdmin={() => setAdminOpen(true)}
+              />
+            </div>
             <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-line bg-panel2">
               {channels.length === 0 ? (
                 <Radio className="h-7 w-7 text-accent" />
@@ -1430,7 +1502,19 @@ export function App() {
         >
           <button
             type="button"
-            onClick={() => setSidebarOpen(true)}
+            onClick={() => {
+              if (firstUnreadChannel) {
+                selectChannel(firstUnreadChannel.id);
+                setSidebarOpen(false);
+              } else {
+                setSidebarOpen(true);
+              }
+            }}
+            title={
+              firstUnreadChannel
+                ? `Перейти к непрочитанному каналу «${firstUnreadChannel.name}»`
+                : 'Открыть список каналов'
+            }
             className={cn(
               'relative flex flex-1 flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition',
               !dmOpen ? 'text-accent' : 'text-muted',
@@ -1438,8 +1522,21 @@ export function App() {
           >
             <Hash className="h-4 w-4" />
             Каналы
-            {mentionsTotal > 0 && (
-              <span className="absolute right-[calc(50%-18px)] top-1.5 h-1.5 w-1.5 rounded-full bg-amber-400" />
+            {(unreadChannelsTotal > 0 || mentionsTotal > 0) && (
+              <span
+                className={cn(
+                  'absolute right-[calc(50%-22px)] top-0.5 rounded-full px-1 text-[9px] font-bold leading-4 text-white',
+                  unreadChannelsTotal > 0 ? 'bg-accent' : 'bg-amber-400',
+                )}
+              >
+                {unreadChannelsTotal > 0
+                  ? unreadChannelsTotal > 9
+                    ? '9+'
+                    : unreadChannelsTotal
+                  : mentionsTotal > 9
+                    ? '9+'
+                    : mentionsTotal}
+              </span>
             )}
           </button>
           <button
@@ -1484,6 +1581,11 @@ export function App() {
       <MentionsModal
         open={mentionsOpen}
         onClose={() => setMentionsOpen(false)}
+        onNavigate={() => setSidebarOpen(false)}
+      />
+      <ThreadsModal
+        open={threadsOpen}
+        onClose={() => setThreadsOpen(false)}
         onNavigate={() => setSidebarOpen(false)}
       />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />

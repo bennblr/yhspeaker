@@ -8,15 +8,22 @@ import type {
   DmConversation,
   DmParticipant,
   InitState,
+  MentionList,
   OnlineUser,
   NotificationPrefs,
   Role,
+  CustomChannelSection,
   ServerKind,
   ServerSummary,
+  SidebarDensity,
+  ThemeMode,
+  UserSidebarPrefs,
   VoiceContext,
 } from '@tsds/shared';
-import { DEFAULT_NOTIFICATION_PREFS } from '@tsds/shared';
+import { DEFAULT_NOTIFICATION_PREFS, DEFAULT_USER_SIDEBAR_PREFS } from '@tsds/shared';
 import { loadSettings, saveSettings, MAX_USER_VOLUME, type MicSettings } from './settings';
+import { getSocket } from './socket';
+import { applyTheme, loadTheme, saveTheme } from './theme';
 import {
   DEFAULT_SCREEN_QUALITY,
   type ScreenAudioSource,
@@ -26,13 +33,26 @@ import {
   SIDEBAR_DEFAULT_WIDTH,
   clampSidebarWidth,
   defaultSidebarPrefs,
+  hasSidebarCustomization,
   loadSidebarPrefs,
+  normalizeSidebarPrefs,
   saveSidebarPrefs,
-  type SidebarSection,
 } from './sidebarPrefs';
-import { isMentionedFor } from './mentions';
+import { isMessageMentionFor } from './mentions';
 
 export type ToastType = 'ok' | 'error' | 'info';
+export type SidebarFilter = 'all' | 'unread' | 'favorites' | 'mentions';
+
+const SIDEBAR_FILTER_KEY = 'la2speak.sidebarFilter';
+
+function loadSidebarFilter(): SidebarFilter {
+  try {
+    const value = localStorage.getItem(SIDEBAR_FILTER_KEY);
+    return value === 'unread' || value === 'favorites' || value === 'mentions' ? value : 'all';
+  } catch {
+    return 'all';
+  }
+}
 
 export interface Toast {
   id: number;
@@ -78,6 +98,8 @@ export interface AppState {
   users: OnlineUser[];
   channels: Channel[];
   broadcastGroups: BroadcastGroup[];
+  // Личные списки участников текущего сервера.
+  mentionLists: MentionList[];
   roles: Role[];
   config: ClientConfig | null;
   // Серверы, доступные аккаунту, и тот, который открыт в этом окне.
@@ -98,9 +120,19 @@ export interface AppState {
   unread: Record<string, number>;
   mentionUnread: Record<string, number>;
   // Личные настройки вида сайдбара: свёрнутые разделы, порядок и ширина.
-  sidebarCollapsed: Record<SidebarSection, boolean>;
+  sidebarCollapsed: Record<string, boolean>;
   channelOrder: string[];
   sidebarWidth: number;
+  sidebarHidden: boolean;
+  sidebarDensity: SidebarDensity;
+  favoriteChannels: string[];
+  favoriteDms: string[];
+  mutedChannels: string[];
+  customSections: CustomChannelSection[];
+  sidebarFilter: SidebarFilter;
+  theme: ThemeMode;
+  // Корень обсуждения, открытого в панели справа.
+  openThreadId: string | null;
   // Личные чаты: сообщения по идентификатору собеседника и список переписок.
   dmMessages: Record<string, DirectMessage[]>;
   dmConversations: DmConversation[];
@@ -129,6 +161,7 @@ export interface AppState {
   applyUsers: (users: OnlineUser[]) => void;
   applyChannels: (channels: Channel[]) => void;
   setBroadcastGroups: (groups: BroadcastGroup[]) => void;
+  setMentionLists: (lists: MentionList[]) => void;
   setRoles: (roles: Role[]) => void;
   setServers: (servers: ServerSummary[]) => void;
   setVoiceContext: (context: VoiceContext | null) => void;
@@ -140,9 +173,39 @@ export interface AppState {
   setMessages: (channelId: string, messages: ChatMessage[]) => void;
   addMessage: (message: ChatMessage) => void;
   removeMessage: (channelId: string, messageId: string) => void;
-  toggleSidebarSection: (section: SidebarSection) => void;
-  moveChannel: (sourceId: string, targetId: string, after: boolean) => void;
+  toggleSidebarSection: (section: string) => void;
+  collapseAllSections: () => void;
+  moveChannel: (
+    sourceId: string,
+    targetId: string,
+    after: boolean,
+    targetSectionId?: string | null,
+  ) => void;
+  assignChannelToSection: (channelId: string, sectionId: string | null) => void;
   setSidebarWidth: (width: number) => void;
+  setSidebarHidden: (hidden: boolean) => void;
+  setSidebarDensity: (density: SidebarDensity) => void;
+  setSidebarFilter: (filter: SidebarFilter) => void;
+  applySidebarPrefs: (prefs: UserSidebarPrefs) => void;
+  toggleFavoriteChannel: (channelId: string) => void;
+  toggleFavoriteDm: (peerId: string) => void;
+  reorderFavorite: (
+    kind: 'channel' | 'dm',
+    sourceId: string,
+    targetId: string,
+    after: boolean,
+  ) => void;
+  toggleMuteChannel: (channelId: string) => void;
+  markChannelRead: (channelId: string) => void;
+  markChannelUnread: (channelId: string) => void;
+  markAllRead: () => void;
+  createSection: (name: string) => string | null;
+  renameSection: (sectionId: string, name: string) => void;
+  deleteSection: (sectionId: string) => void;
+  applyChatUpdate: (message: ChatMessage) => void;
+  applyDmUpdate: (message: DirectMessage) => void;
+  setOpenThreadId: (messageId: string | null) => void;
+  setTheme: (theme: ThemeMode) => void;
   clearMentions: (channelId: string) => void;
   clearAllMentions: () => void;
   setDmConversations: (conversations: DmConversation[]) => void;
@@ -172,6 +235,60 @@ const lastChannel = localStorage.getItem('la2speak.lastChannel');
 const LOCAL_MUTED_KEY = 'la2speak.localMuted';
 const USER_VOLUMES_KEY = 'la2speak.userVolumes';
 let toastSeq = 0;
+
+function sidebarPrefsOfState(state: AppState): UserSidebarPrefs {
+  return {
+    collapsed: { ...state.sidebarCollapsed },
+    order: [...state.channelOrder],
+    width: state.sidebarWidth,
+    favorites: [...state.favoriteChannels],
+    favoriteDms: [...state.favoriteDms],
+    mutedChannels: [...state.mutedChannels],
+    hidden: state.sidebarHidden,
+    density: state.sidebarDensity,
+    sections: state.customSections.map((section) => ({
+      ...section,
+      channelIds: [...section.channelIds],
+    })),
+  };
+}
+
+function sidebarFieldsOfPrefs(prefs: UserSidebarPrefs): Partial<AppState> {
+  return {
+    sidebarCollapsed: { ...prefs.collapsed },
+    channelOrder: [...prefs.order],
+    sidebarWidth: prefs.width,
+    favoriteChannels: [...prefs.favorites],
+    favoriteDms: [...prefs.favoriteDms],
+    mutedChannels: [...prefs.mutedChannels],
+    sidebarHidden: prefs.hidden,
+    sidebarDensity: prefs.density,
+    customSections: prefs.sections.map((section) => ({
+      ...section,
+      channelIds: [...section.channelIds],
+    })),
+  };
+}
+
+function commitSidebarPrefs(
+  set: (partial: Partial<AppState>) => void,
+  get: () => AppState,
+  partial: Partial<UserSidebarPrefs>,
+): void {
+  const state = get();
+  const next = normalizeSidebarPrefs({ ...sidebarPrefsOfState(state), ...partial });
+  saveSidebarPrefs(state.me?.id, next);
+  set(sidebarFieldsOfPrefs(next));
+  const socket = getSocket();
+  if (socket?.connected) socket.emit('sidebar:set', next);
+}
+
+function sectionIdOf(sections: CustomChannelSection[], channelId: string): string | null {
+  return sections.find((section) => section.channelIds.includes(channelId))?.id ?? null;
+}
+
+const initialTheme = loadTheme();
+applyTheme(initialTheme);
 
 function loadLocalMuted(): string[] {
   try {
@@ -231,6 +348,7 @@ export const useApp = create<AppState>((set, get) => ({
   users: [],
   channels: [],
   broadcastGroups: [],
+  mentionLists: [],
   roles: [],
   config: null,
   servers: [],
@@ -249,6 +367,15 @@ export const useApp = create<AppState>((set, get) => ({
   sidebarCollapsed: defaultSidebarPrefs().collapsed,
   channelOrder: [],
   sidebarWidth: SIDEBAR_DEFAULT_WIDTH,
+  sidebarHidden: false,
+  sidebarDensity: 'comfortable',
+  favoriteChannels: [],
+  favoriteDms: [],
+  mutedChannels: [],
+  customSections: [],
+  sidebarFilter: loadSidebarFilter(),
+  theme: initialTheme,
+  openThreadId: null,
   dmMessages: {},
   dmConversations: [],
   dmPeer: null,
@@ -303,12 +430,26 @@ export const useApp = create<AppState>((set, get) => ({
     );
     if (activeChannelId) localStorage.setItem('la2speak.lastChannel', activeChannelId);
     const me = state.users.find((user) => user.sessionId === state.me.sessionId) ?? state.me;
-    const prefs = loadSidebarPrefs(me.id);
+    const localPrefs = loadSidebarPrefs(me.id);
+    const remoteRaw = state.sidebarPrefs;
+    const remotePrefs = remoteRaw ? normalizeSidebarPrefs(remoteRaw) : null;
+    const preferLocal =
+      !remotePrefs ||
+      (!hasSidebarCustomization(remotePrefs) && hasSidebarCustomization(localPrefs));
+    const prefs = preferLocal ? localPrefs : (remotePrefs ?? localPrefs);
+    saveSidebarPrefs(me.id, prefs);
+    if (preferLocal && remotePrefs && hasSidebarCustomization(localPrefs)) {
+      queueMicrotask(() => {
+        const socket = getSocket();
+        if (socket?.connected) socket.emit('sidebar:set', prefs);
+      });
+    }
     set({
       me,
       users: state.users,
       channels: state.channels,
       broadcastGroups: state.broadcastGroups ?? [],
+      mentionLists: state.mentionLists ?? [],
       roles: state.roles ?? [],
       config: state.config,
       servers: state.servers ?? [],
@@ -323,9 +464,8 @@ export const useApp = create<AppState>((set, get) => ({
       channelLock: null,
       messageCounts: state.messageCounts ?? {},
       notifications: { ...DEFAULT_NOTIFICATION_PREFS, ...(state.notifications ?? {}) },
-      sidebarCollapsed: prefs.collapsed,
-      channelOrder: prefs.order,
-      sidebarWidth: prefs.width,
+      ...sidebarFieldsOfPrefs(prefs),
+      openThreadId: serverChanged ? null : previous.openThreadId,
       ...(serverChanged
         ? {
             unread: {},
@@ -377,11 +517,32 @@ export const useApp = create<AppState>((set, get) => ({
     const mentionUnread = Object.fromEntries(
       Object.entries(state.mentionUnread).filter(([id]) => known.has(id)),
     );
-    if (channelOrder.length !== state.channelOrder.length) {
-      saveSidebarPrefs(state.me?.id, {
-        collapsed: state.sidebarCollapsed,
+    const favoriteChannels = state.favoriteChannels.filter((id) => known.has(id));
+    const mutedChannels = state.mutedChannels.filter((id) => known.has(id));
+    const customSections = state.customSections.map((section) => ({
+      ...section,
+      channelIds: section.channelIds.filter((id) => known.has(id)),
+    }));
+    const changed =
+      channelOrder.length !== state.channelOrder.length ||
+      favoriteChannels.length !== state.favoriteChannels.length ||
+      mutedChannels.length !== state.mutedChannels.length ||
+      customSections.some(
+        (section, index) =>
+          section.channelIds.length !== (state.customSections[index]?.channelIds.length ?? 0),
+      );
+    if (changed) {
+      const nextPrefs = normalizeSidebarPrefs({
+        ...sidebarPrefsOfState(state),
         order: channelOrder,
-        width: state.sidebarWidth,
+        favorites: favoriteChannels,
+        mutedChannels,
+        sections: customSections,
+      });
+      saveSidebarPrefs(state.me?.id, nextPrefs);
+      queueMicrotask(() => {
+        const socket = getSocket();
+        if (socket?.connected) socket.emit('sidebar:set', nextPrefs);
       });
     }
     set({
@@ -393,10 +554,15 @@ export const useApp = create<AppState>((set, get) => ({
       unread,
       mentionUnread,
       channelOrder,
+      favoriteChannels,
+      mutedChannels,
+      customSections,
     });
   },
 
   setBroadcastGroups: (broadcastGroups) => set({ broadcastGroups }),
+
+  setMentionLists: (mentionLists) => set({ mentionLists }),
 
   setRoles: (roles) => set({ roles }),
 
@@ -414,6 +580,7 @@ export const useApp = create<AppState>((set, get) => ({
       mentionUnread: { ...state.mentionUnread, [channelId]: 0 },
       dmPeer: null,
       dmOpen: false,
+      openThreadId: null,
     }));
   },
 
@@ -449,7 +616,7 @@ export const useApp = create<AppState>((set, get) => ({
     const mentionsMe =
       !isActive &&
       message.userId !== state.me?.id &&
-      isMentionedFor(message.text, state.me);
+      isMessageMentionFor(message, state.me);
     set({
       messages: { ...state.messages, [message.channelId]: next },
       messageCounts: {
@@ -470,45 +637,105 @@ export const useApp = create<AppState>((set, get) => ({
 
   removeMessage: (channelId, messageId) => {
     const state = get();
+    const list = state.messages[channelId];
+    if (!list) return;
+    const removed = list.filter(
+      (message) => message.id === messageId || message.parentId === messageId,
+    );
+    if (removed.length === 0) return;
+    const remaining = list.filter(
+      (message) => message.id !== messageId && message.parentId !== messageId,
+    );
     const count = state.messageCounts[channelId];
     const messageCounts =
       count === undefined
         ? state.messageCounts
-        : { ...state.messageCounts, [channelId]: Math.max(0, count - 1) };
-    const list = state.messages[channelId];
-    if (!list) {
-      if (messageCounts !== state.messageCounts) set({ messageCounts });
-      return;
-    }
+        : {
+            ...state.messageCounts,
+            [channelId]: Math.max(0, count - removed.length),
+          };
+    set({
+      messages: { ...state.messages, [channelId]: remaining },
+      messageCounts,
+      openThreadId: state.openThreadId === messageId ? null : state.openThreadId,
+    });
+  },
+
+  applyChatUpdate: (message) => {
+    const state = get();
+    const list = state.messages[message.channelId];
+    if (!list?.some((item) => item.id === message.id)) return;
     set({
       messages: {
         ...state.messages,
-        [channelId]: list.filter((message) => message.id !== messageId),
+        [message.channelId]: list.map((item) => (item.id === message.id ? message : item)),
       },
-      messageCounts,
+    });
+  },
+
+  applyDmUpdate: (message) => {
+    const state = get();
+    const meId = state.me?.id;
+    if (!meId) return;
+    const peer = message.from.id === meId ? message.to : message.from;
+    const list = state.dmMessages[peer.id];
+    set({
+      ...(list
+        ? {
+            dmMessages: {
+              ...state.dmMessages,
+              [peer.id]: list.map((item) => (item.id === message.id ? message : item)),
+            },
+          }
+        : {}),
+      dmConversations: state.dmConversations.map((conversation) =>
+        conversation.peer.id === peer.id && conversation.last.id === message.id
+          ? { ...conversation, last: message }
+          : conversation,
+      ),
     });
   },
 
   toggleSidebarSection: (section) => {
     const state = get();
-    const sidebarCollapsed = {
-      ...state.sidebarCollapsed,
-      [section]: !state.sidebarCollapsed[section],
-    };
-    saveSidebarPrefs(state.me?.id, {
-      collapsed: sidebarCollapsed,
-      order: state.channelOrder,
-      width: state.sidebarWidth,
+    commitSidebarPrefs(set, get, {
+      collapsed: {
+        ...state.sidebarCollapsed,
+        [section]: !state.sidebarCollapsed[section],
+      },
     });
-    set({ sidebarCollapsed });
   },
 
-  moveChannel: (sourceId, targetId, after) => {
+  collapseAllSections: () => {
+    const state = get();
+    const keys = [
+      'favorites',
+      'drafts',
+      'voice',
+      'text',
+      ...state.customSections.map((section) => section.id),
+    ];
+    const allCollapsed = keys.every((key) => state.sidebarCollapsed[key]);
+    commitSidebarPrefs(set, get, {
+      collapsed: {
+        ...state.sidebarCollapsed,
+        ...Object.fromEntries(keys.map((key) => [key, !allCollapsed])),
+      },
+    });
+  },
+
+  moveChannel: (sourceId, targetId, after, explicitTargetSection) => {
     const state = get();
     const source = state.channels.find((channel) => channel.id === sourceId);
     const target = state.channels.find((channel) => channel.id === targetId);
-    // Переставляем только внутри своего раздела: голосовые и текстовые не смешиваются.
-    if (!source || !target || source.type !== target.type || sourceId === targetId) return;
+    if (!source || !target || sourceId === targetId) return;
+    const sourceSection = sectionIdOf(state.customSections, sourceId);
+    const targetSection =
+      explicitTargetSection === undefined
+        ? sectionIdOf(state.customSections, targetId)
+        : explicitTargetSection;
+    // В обычных разделах голосовые и текстовые каналы не смешиваются.
+    if (sourceSection === null && targetSection === null && source.type !== target.type) return;
     const ids = orderedChannelIds(state.channels, state.channelOrder);
     const from = ids.indexOf(sourceId);
     if (from === -1) return;
@@ -516,24 +743,182 @@ export const useApp = create<AppState>((set, get) => ({
     const to = ids.indexOf(targetId);
     if (to === -1) return;
     ids.splice(after ? to + 1 : to, 0, sourceId);
-    saveSidebarPrefs(state.me?.id, {
-      collapsed: state.sidebarCollapsed,
-      order: ids,
-      width: state.sidebarWidth,
-    });
-    set({ channelOrder: ids });
+    let sections = state.customSections;
+    if (sourceSection !== targetSection) {
+      sections = state.customSections.map((section) => ({
+        ...section,
+        channelIds:
+          section.id === sourceSection
+            ? section.channelIds.filter((id) => id !== sourceId)
+            : section.id === targetSection
+              ? [...section.channelIds.filter((id) => id !== sourceId), sourceId]
+              : section.channelIds,
+      }));
+    }
+    commitSidebarPrefs(set, get, { order: ids, sections });
+  },
+
+  assignChannelToSection: (channelId, sectionId) => {
+    const state = get();
+    if (!state.channels.some((channel) => channel.id === channelId)) return;
+    if (sectionId && !state.customSections.some((section) => section.id === sectionId)) return;
+    const current = sectionIdOf(state.customSections, channelId);
+    if (current === sectionId) return;
+    const sections = state.customSections.map((section) => ({
+      ...section,
+      channelIds:
+        section.id === sectionId
+          ? [...section.channelIds.filter((id) => id !== channelId), channelId]
+          : section.channelIds.filter((id) => id !== channelId),
+    }));
+    commitSidebarPrefs(set, get, { sections });
   },
 
   setSidebarWidth: (width) => {
-    const state = get();
     const next = clampSidebarWidth(width);
-    if (next === state.sidebarWidth) return;
-    saveSidebarPrefs(state.me?.id, {
-      collapsed: state.sidebarCollapsed,
-      order: state.channelOrder,
-      width: next,
+    if (next === get().sidebarWidth) return;
+    commitSidebarPrefs(set, get, { width: next });
+  },
+
+  setSidebarHidden: (hidden) => {
+    if (hidden === get().sidebarHidden) return;
+    commitSidebarPrefs(set, get, { hidden });
+  },
+
+  setSidebarDensity: (density) => {
+    if (density === get().sidebarDensity) return;
+    commitSidebarPrefs(set, get, { density });
+  },
+
+  setSidebarFilter: (filter) => {
+    try {
+      localStorage.setItem(SIDEBAR_FILTER_KEY, filter);
+    } catch {
+      /* storage unavailable */
+    }
+    set({ sidebarFilter: filter });
+  },
+
+  applySidebarPrefs: (prefs) => {
+    const state = get();
+    const normalized = normalizeSidebarPrefs(prefs);
+    saveSidebarPrefs(state.me?.id, normalized);
+    set(sidebarFieldsOfPrefs(normalized));
+  },
+
+  toggleFavoriteChannel: (channelId) => {
+    const state = get();
+    if (!state.channels.some((channel) => channel.id === channelId)) return;
+    const exists = state.favoriteChannels.includes(channelId);
+    commitSidebarPrefs(set, get, {
+      favorites: exists
+        ? state.favoriteChannels.filter((id) => id !== channelId)
+        : [...state.favoriteChannels, channelId],
     });
-    set({ sidebarWidth: next });
+  },
+
+  toggleFavoriteDm: (peerId) => {
+    const state = get();
+    const exists = state.favoriteDms.includes(peerId);
+    commitSidebarPrefs(set, get, {
+      favoriteDms: exists
+        ? state.favoriteDms.filter((id) => id !== peerId)
+        : [...state.favoriteDms, peerId],
+    });
+  },
+
+  reorderFavorite: (kind, sourceId, targetId, after) => {
+    const state = get();
+    const list = kind === 'channel' ? [...state.favoriteChannels] : [...state.favoriteDms];
+    if (sourceId === targetId) return;
+    const from = list.indexOf(sourceId);
+    const to = list.indexOf(targetId);
+    if (from === -1 || to === -1) return;
+    list.splice(from, 1);
+    const targetIndex = list.indexOf(targetId);
+    list.splice(after ? targetIndex + 1 : targetIndex, 0, sourceId);
+    commitSidebarPrefs(set, get, kind === 'channel' ? { favorites: list } : { favoriteDms: list });
+  },
+
+  toggleMuteChannel: (channelId) => {
+    const state = get();
+    const exists = state.mutedChannels.includes(channelId);
+    commitSidebarPrefs(set, get, {
+      mutedChannels: exists
+        ? state.mutedChannels.filter((id) => id !== channelId)
+        : [...state.mutedChannels, channelId],
+    });
+  },
+
+  markChannelRead: (channelId) => {
+    const state = get();
+    if (!state.unread[channelId] && !state.mentionUnread[channelId]) return;
+    set({
+      unread: { ...state.unread, [channelId]: 0 },
+      mentionUnread: { ...state.mentionUnread, [channelId]: 0 },
+    });
+  },
+
+  markChannelUnread: (channelId) => {
+    const state = get();
+    const muted = state.mutedChannels.includes(channelId);
+    set({
+      unread: { ...state.unread, [channelId]: Math.max(1, state.unread[channelId] ?? 0) },
+      mentionUnread: muted ? state.mentionUnread : state.mentionUnread,
+    });
+  },
+
+  markAllRead: () => {
+    set((state) => ({
+      unread: {},
+      mentionUnread: {},
+      dmUnread: {},
+      dmConversations: state.dmConversations.map((conversation) => ({
+        ...conversation,
+        unread: 0,
+      })),
+    }));
+  },
+
+  createSection: (name) => {
+    const trimmed = name.trim().slice(0, 60);
+    if (!trimmed) return null;
+    const state = get();
+    const id = `sec_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const sections = [...state.customSections, { id, name: trimmed, channelIds: [] }];
+    commitSidebarPrefs(set, get, {
+      sections,
+      collapsed: { ...state.sidebarCollapsed, [id]: false },
+    });
+    return id;
+  },
+
+  renameSection: (sectionId, name) => {
+    const trimmed = name.trim().slice(0, 60);
+    if (!trimmed) return;
+    const state = get();
+    if (!state.customSections.some((section) => section.id === sectionId)) return;
+    commitSidebarPrefs(set, get, {
+      sections: state.customSections.map((section) =>
+        section.id === sectionId ? { ...section, name: trimmed } : section,
+      ),
+    });
+  },
+
+  deleteSection: (sectionId) => {
+    const state = get();
+    if (!state.customSections.some((section) => section.id === sectionId)) return;
+    commitSidebarPrefs(set, get, {
+      sections: state.customSections.filter((section) => section.id !== sectionId),
+    });
+  },
+
+  setOpenThreadId: (messageId) => set({ openThreadId: messageId }),
+
+  setTheme: (theme) => {
+    applyTheme(theme);
+    saveTheme(theme);
+    set({ theme });
   },
 
   clearMentions: (channelId) => {
@@ -703,6 +1088,7 @@ export const useApp = create<AppState>((set, get) => ({
       users: [],
       channels: [],
       broadcastGroups: [],
+      mentionLists: [],
       roles: [],
       config: null,
       servers: [],
@@ -721,6 +1107,13 @@ export const useApp = create<AppState>((set, get) => ({
       sidebarCollapsed: defaultSidebarPrefs().collapsed,
       channelOrder: [],
       sidebarWidth: SIDEBAR_DEFAULT_WIDTH,
+      sidebarHidden: false,
+      sidebarDensity: 'comfortable',
+      favoriteChannels: [],
+      favoriteDms: [],
+      mutedChannels: [],
+      customSections: [],
+      openThreadId: null,
       dmMessages: {},
       dmConversations: [],
       dmPeer: null,

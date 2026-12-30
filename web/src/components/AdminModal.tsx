@@ -1944,7 +1944,7 @@ function AccountRow({
               </span>
             )}
             {self && (
-              <span className="rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-medium text-slate-300">
+              <span className="rounded bg-panel3 px-1.5 py-0.5 text-[9px] font-medium text-slate-300">
                 вы
               </span>
             )}

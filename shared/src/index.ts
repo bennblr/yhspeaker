@@ -8,6 +8,28 @@ export const MAX_GROUP_NAME = 40;
 export const MAX_ROLE_NAME = 40;
 export const MIN_VOICE_PARTICIPANTS = 1;
 export const MAX_VOICE_PARTICIPANTS = 150;
+export const MAX_MENTION_LIST_NAME = 32;
+export const MAX_MENTION_LISTS = 20;
+export const MAX_MENTION_LIST_MEMBERS = 500;
+export const MENTION_ALL = 'all';
+
+export function normalizeMentionListName(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^@+/, '')
+    .replace(/\s+/g, '_')
+    .slice(0, MAX_MENTION_LIST_NAME);
+}
+
+export function isValidMentionListName(name: string): boolean {
+  if (!name || name.length < 2 || name.length > MAX_MENTION_LIST_NAME) return false;
+  if (name.toLowerCase() === MENTION_ALL) return false;
+  return /^[\p{L}\p{N}_](?:[\p{L}\p{N}_.-]*[\p{L}\p{N}_])?$/u.test(name);
+}
+
+export function mentionsAllMembers(text: string): boolean {
+  return /(^|[^\p{L}\p{N}_])@all(?=$|[^\p{L}\p{N}_])/iu.test(text);
+}
 
 export type BaseRole = 'admin' | 'moderator' | 'member' | 'guest';
 export const BASE_ROLES: BaseRole[] = ['guest', 'member', 'moderator', 'admin'];
@@ -196,6 +218,24 @@ export interface BroadcastGroup {
   createdAt: number;
 }
 
+// Личный список участников для группового упоминания через @название.
+export interface MentionList {
+  id: string;
+  name: string;
+  memberIds: string[];
+  createdAt: number;
+}
+
+export interface MentionMember {
+  id: string;
+  username: string;
+  displayName: string;
+  label?: string;
+  role: BaseRole;
+  roleIds: string[];
+  online: boolean;
+}
+
 export interface AdminUser {
   id: string;
   username: string;
@@ -209,6 +249,11 @@ export interface AdminUser {
   createdAt: number;
 }
 
+export interface MessageReaction {
+  emoji: string;
+  userIds: string[];
+}
+
 export interface ChatMessage {
   id: string;
   channelId: string;
@@ -218,6 +263,11 @@ export interface ChatMessage {
   role: BaseRole;
   text: string;
   ts: number;
+  // Корень обсуждения для ответа в ветке.
+  parentId?: string;
+  reactions?: MessageReaction[];
+  // Кому предназначено упоминание: @all, личные списки и прямые @ник.
+  mentionUserIds?: string[];
 }
 
 export interface DmParticipant {
@@ -234,6 +284,67 @@ export interface DirectMessage {
   to: DmParticipant;
   text: string;
   ts: number;
+  reactions?: MessageReaction[];
+}
+
+export type ThemeMode = 'dark' | 'light';
+export type SidebarDensity = 'comfortable' | 'compact';
+
+export interface CustomChannelSection {
+  id: string;
+  name: string;
+  channelIds: string[];
+}
+
+// Личные настройки сайдбара синхронизируются между устройствами через аккаунт.
+export interface UserSidebarPrefs {
+  collapsed: Record<string, boolean>;
+  order: string[];
+  width: number;
+  favorites: string[];
+  favoriteDms: string[];
+  mutedChannels: string[];
+  hidden: boolean;
+  density: SidebarDensity;
+  sections: CustomChannelSection[];
+}
+
+export const DEFAULT_USER_SIDEBAR_PREFS: UserSidebarPrefs = {
+  collapsed: { dm: false, voice: false, text: false },
+  order: [],
+  width: 272,
+  favorites: [],
+  favoriteDms: [],
+  mutedChannels: [],
+  hidden: false,
+  density: 'comfortable',
+  sections: [],
+};
+
+export interface ActivityItem {
+  id: string;
+  type: 'mention' | 'reaction' | 'reply';
+  channelId: string;
+  channelName: string;
+  channelType: ChannelType;
+  channelPrivate?: boolean;
+  message: ChatMessage;
+  root?: ChatMessage;
+  actorName?: string;
+  emoji?: string;
+  ts: number;
+}
+
+export interface ThreadSummary {
+  root: ChatMessage;
+  channelId: string;
+  channelName: string;
+  channelType: ChannelType;
+  channelPrivate?: boolean;
+  replies: ChatMessage[];
+  lastReplyTs: number;
+  participated: boolean;
+  unread: boolean;
 }
 
 // Звуковой сигнал всем, кто сейчас в сети на сервере.
@@ -353,6 +464,10 @@ export interface InitState {
   servers: ServerSummary[];
   // Настройки уведомлений текущего аккаунта.
   notifications?: NotificationPrefs;
+  // Личные настройки сайдбара, синхронизируемые между устройствами.
+  sidebarPrefs?: UserSidebarPrefs;
+  // Личные списки участников текущего сервера.
+  mentionLists?: MentionList[];
   // Голосовой канал, в котором сидит этот клиент, даже если открыт другой сервер.
   voiceContext?: VoiceContext | null;
 }
@@ -567,6 +682,22 @@ export interface ServerActionResult extends AckResult {
   url?: string;
 }
 
+export interface ActivityListResult extends AckResult {
+  items?: ActivityItem[];
+}
+
+export interface ThreadListResult extends AckResult {
+  threads?: ThreadSummary[];
+}
+
+export interface MentionListsResult extends AckResult {
+  lists?: MentionList[];
+}
+
+export interface MentionMembersResult extends AckResult {
+  members?: MentionMember[];
+}
+
 export interface ServerToClientEvents {
   'state:init': (state: InitState) => void;
   'state:me': (me: OnlineUser) => void;
@@ -576,9 +707,13 @@ export interface ServerToClientEvents {
   'groups:update': (groups: BroadcastGroup[]) => void;
   'roles:update': (roles: Role[]) => void;
   'config:update': (config: PublicServerConfig) => void;
+  'sidebar:update': (prefs: UserSidebarPrefs) => void;
+  'mentionLists:update': (lists: MentionList[]) => void;
   'chat:message': (message: ChatMessage) => void;
+  'chat:updated': (message: ChatMessage) => void;
   'chat:deleted': (payload: { channelId: string; messageId: string }) => void;
   'dm:message': (message: DirectMessage) => void;
+  'dm:updated': (message: DirectMessage) => void;
   'presence:ping': (payload: PresencePing) => void;
   'notify:event': (event: NotifyEvent) => void;
   'voice:transports': (payload: { send: TransportParams; recv: TransportParams }) => void;
@@ -622,9 +757,37 @@ export interface ClientToServerEvents {
     ack?: (res: AckResult) => void,
   ) => void;
   'chat:send': (
-    payload: { channelId: string; text: string },
+    payload: { channelId: string; text: string; parentId?: string },
     ack?: (res: AckResult) => void,
   ) => void;
+  'chat:react': (
+    payload: { channelId: string; messageId: string; emoji: string },
+    ack?: (res: AckResult) => void,
+  ) => void;
+  'dm:react': (
+    payload: { peerId: string; messageId: string; emoji: string },
+    ack?: (res: AckResult) => void,
+  ) => void;
+  'sidebar:set': (
+    payload: UserSidebarPrefs,
+    ack?: (res: AckResult & { sidebarPrefs?: UserSidebarPrefs }) => void,
+  ) => void;
+  'mentionList:create': (
+    payload: { name: string; memberIds: string[] },
+    ack?: (res: MentionListsResult) => void,
+  ) => void;
+  'mentionList:update': (
+    payload: { id: string; name: string; memberIds: string[] },
+    ack?: (res: MentionListsResult) => void,
+  ) => void;
+  'mentionList:delete': (
+    payload: { id: string },
+    ack?: (res: MentionListsResult) => void,
+  ) => void;
+  'mentionList:members': (ack?: (res: MentionMembersResult) => void) => void;
+  'activity:list': (ack?: (res: ActivityListResult) => void) => void;
+  'threads:list': (ack?: (res: ThreadListResult) => void) => void;
+  'thread:read': (payload: { messageId: string }) => void;
   'dm:send': (
     payload: { toUserId: string; text: string },
     ack?: (res: AckResult) => void,

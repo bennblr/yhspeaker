@@ -4,6 +4,42 @@
 
 :root {
   color-scheme: dark;
+  --color-bg: 10 12 17;
+  --color-panel: 15 18 25;
+  --color-panel2: 20 24 36;
+  --color-panel3: 26 31 45;
+  --color-line: 35 42 59;
+  --color-accent: 108 124 255;
+  --color-accent2: 154 107 255;
+  --color-muted: 138 147 168;
+  --slate-100: 241 245 249;
+  --slate-200: 226 232 240;
+  --slate-300: 203 213 225;
+  --slate-400: 148 163 184;
+  --slate-500: 100 116 139;
+  --slate-600: 71 85 105;
+  --scrollbar: 42 50 69;
+  --shadow-panel: 0 20px 60px rgba(0, 0, 0, 0.45);
+}
+
+html.light {
+  color-scheme: light;
+  --color-bg: 244 246 251;
+  --color-panel: 255 255 255;
+  --color-panel2: 241 244 250;
+  --color-panel3: 229 234 244;
+  --color-line: 209 217 232;
+  --color-accent: 90 106 245;
+  --color-accent2: 137 92 246;
+  --color-muted: 96 108 132;
+  --slate-100: 15 23 42;
+  --slate-200: 30 41 59;
+  --slate-300: 51 65 85;
+  --slate-400: 71 85 105;
+  --slate-500: 100 116 139;
+  --slate-600: 148 163 184;
+  --scrollbar: 190 199 216;
+  --shadow-panel: 0 20px 60px rgba(15, 23, 42, 0.16);
 }
 
 html,
@@ -20,7 +56,7 @@ body {
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: #2a3245 transparent;
+  scrollbar-color: rgb(var(--scrollbar)) transparent;
 }
 
 .app-drag {
@@ -37,7 +73,7 @@ body {
 }
 
 *::-webkit-scrollbar-thumb {
-  background: #2a3245;
+  background: rgb(var(--scrollbar));
   border-radius: 999px;
 }
 
@@ -70,7 +106,7 @@ input[type='range'] {
 input[type='range']::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 999px;
-  background: #232a3b;
+  background: rgb(var(--color-line));
 }
 
 input[type='range']::-webkit-slider-thumb {
@@ -80,8 +116,8 @@ input[type='range']::-webkit-slider-thumb {
   height: 18px;
   margin-top: -6px;
   border-radius: 50%;
-  background: #6c7cff;
-  border: 2px solid #0f1219;
+  background: rgb(var(--color-accent));
+  border: 2px solid rgb(var(--color-panel));
   cursor: grab;
   transition: transform 0.15s ease;
 }
@@ -97,15 +133,15 @@ input[type='range']::-webkit-slider-thumb:hover {
 input[type='range']::-moz-range-track {
   height: 6px;
   border-radius: 999px;
-  background: #232a3b;
+  background: rgb(var(--color-line));
 }
 
 input[type='range']::-moz-range-thumb {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #6c7cff;
-  border: 2px solid #0f1219;
+  background: rgb(var(--color-accent));
+  border: 2px solid rgb(var(--color-panel));
   cursor: grab;
 }
 
@@ -120,11 +156,11 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
   }
 
   .btn-primary {
-    @apply btn bg-accent text-white hover:bg-[#5a6bf0] active:scale-[0.985];
+    @apply btn bg-accent text-white hover:bg-accent/90 active:scale-[0.985];
   }
 
   .btn-ghost {
-    @apply btn bg-panel3 text-slate-200 hover:bg-[#222940];
+    @apply btn bg-panel3 text-slate-200 hover:brightness-105;
   }
 
   .btn-danger {
@@ -162,9 +198,17 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
     @apply bg-panel3 text-slate-100;
   }
 
+  .sidebar-compact .sidebar-item {
+    @apply gap-1.5 px-2 py-1 text-[13px];
+  }
+
+  .sidebar-compact .sidebar-section-title {
+    @apply pb-0.5 pt-2;
+  }
+
   .tooltip {
     @apply pointer-events-none absolute -top-9 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-md
-      border border-line bg-[#0a0c12] px-2 py-1 text-[11px] font-medium text-slate-200 opacity-0
+      border border-line bg-panel2 px-2 py-1 text-[11px] font-medium text-slate-200 opacity-0
       shadow-panel transition group-hover:opacity-100;
   }
 
@@ -177,10 +221,20 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
   }
 
   .switch-knob {
-    @apply absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white/90 shadow transition;
+    @apply absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition;
   }
 
   .switch-knob-on {
     @apply left-[22px];
   }
+}
+
+html.light .hover\:bg-white\/\[0\.07\]:hover,
+html.light .hover\:bg-white\/\[0\.06\]:hover,
+html.light .hover\:bg-white\/\[0\.05\]:hover,
+html.light .hover\:bg-white\/\[0\.04\]:hover,
+html.light .hover\:bg-white\/\[0\.03\]:hover,
+html.light .hover\:bg-white\/\[0\.025\]:hover,
+html.light .hover\:bg-white\/5:hover {
+  background-color: rgb(var(--color-panel3));
 }

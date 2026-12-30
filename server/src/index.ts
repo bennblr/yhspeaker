@@ -14,6 +14,8 @@ import {
   MAX_DISPLAY_NAME,
   MAX_GROUP_NAME,
   MAX_LABEL_LENGTH,
+  MAX_MENTION_LIST_MEMBERS,
+  MAX_MENTION_LISTS,
   MAX_MESSAGE_LENGTH,
   MAX_ROLE_NAME,
   MAX_STATUS_TEXT,
@@ -21,13 +23,21 @@ import {
   hasAnyPermission,
   hasPermission,
   isChannelVisible,
+  isValidMentionListName,
+  mentionsAllMembers,
+  normalizeMentionListName,
+  type ActivityItem,
   type BaseRole,
   type Channel,
+  type ChatMessage,
   type DeviceInfo,
   type DeviceKind,
   type DirectMessage,
+  type ThreadSummary,
   type DmCandidate,
   type DmParticipant,
+  type MentionList,
+  type MentionMember,
   type NotifyEvent,
   type NotifyEventType,
   type OnlineUser,
@@ -49,7 +59,7 @@ import {
 import { config } from './config.js';
 import { SessionService } from './session.js';
 import { StatsRecorder } from './stats.js';
-import { Store } from './store.js';
+import { Store, type StoredMentionList, type StoredUser } from './store.js';
 import { PushService } from './push.js';
 import { FcmService } from './fcm.js';
 import { ApnsService } from './apns.js';
@@ -361,6 +371,11 @@ const messageSchema = z.object({
     .trim()
     .min(1, 'Сообщение пустое')
     .max(MAX_MESSAGE_LENGTH, `Сообщение длиннее ${MAX_MESSAGE_LENGTH} символов`),
+  parentId: z.string().min(1).optional(),
+});
+
+const reactionSchema = z.object({
+  emoji: z.string().trim().min(1).max(16),
 });
 
 const statusSchema = z.object({
@@ -624,12 +639,41 @@ function dmParticipant(userId: string): DmParticipant | null {
   };
 }
 
+const notifyStreams = new Map<string, Set<Response>>();
+
+function removeNotifyStream(userId: string, stream: Response): void {
+  const set = notifyStreams.get(userId);
+  if (!set) return;
+  set.delete(stream);
+  if (set.size === 0) notifyStreams.delete(userId);
+}
+
 function emitNotify(userId: string, event: NotifyEvent): void {
   for (const target of sessions.socketsOf(userId)) target.emit('notify:event', event);
+  const streams = notifyStreams.get(userId);
+  if (!streams || streams.size === 0) return;
+  const payload = JSON.stringify(event);
+  for (const stream of [...streams]) {
+    try {
+      stream.write(`event: notify\ndata: ${payload}\n\n`);
+    } catch {
+      removeNotifyStream(userId, stream);
+    }
+  }
 }
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Имя списка может содержать точку и дефис: не считаем префикс совпадением,
+// если дальше продолжается токен того же упоминания.
+function mentionsListName(text: string, name: string): boolean {
+  const pattern = new RegExp(
+    `(^|[^\\p{L}\\p{N}_])@${escapeRegExp(name)}(?=$|[^\\p{L}\\p{N}_.-]|[.-](?=$|[^\\p{L}\\p{N}_]))`,
+    'iu',
+  );
+  return pattern.test(text);
 }
 
 // Упоминание — «@логин» или «@ник» отдельным словом, без учёта регистра.
@@ -641,6 +685,82 @@ function isMentioned(text: string, names: (string | undefined)[]): boolean {
     if (pattern.test(text)) return true;
   }
   return false;
+}
+
+function publicMentionList(list: StoredMentionList): MentionList {
+  return {
+    id: list.id,
+    name: list.name,
+    memberIds: [...list.memberIds],
+    createdAt: list.createdAt,
+  };
+}
+
+function mentionListsFor(ownerId: string, serverId: string | null | undefined): MentionList[] {
+  if (!serverId) return [];
+  return store.mentionLists(ownerId, serverId).map(publicMentionList);
+}
+
+function mentionMemberDirectory(serverId: string): MentionMember[] {
+  const members: MentionMember[] = [];
+  for (const user of store.serverMembers(serverId)) {
+    if (user.banned) continue;
+    const view = sessions.memberRoleView(serverId, user.id);
+    if (!view) continue;
+    const online = sessions
+      .sessionsOf(user.id)
+      .some((session) => sessions.inServerContext(session, serverId));
+    members.push({
+      id: user.id,
+      username: user.username,
+      displayName: user.displayName,
+      ...(view.label ? { label: view.label } : {}),
+      role: view.role,
+      roleIds: view.roleIds,
+      online,
+    });
+  }
+  return members.sort((left, right) => left.displayName.localeCompare(right.displayName, 'ru'));
+}
+
+// Кому адресовано сообщение: @all, личные списки отправителя и прямые @ник/@имя.
+// Результат сохраняется в сообщении, потому что получатель не знает чужие списки.
+function resolveMentionUserIds(
+  text: string,
+  authorId: string,
+  serverId: string,
+): string[] | undefined {
+  const members = new Map<string, StoredUser>();
+  for (const id of store.memberIds(serverId)) {
+    if (id === authorId) continue;
+    const user = store.userById(id);
+    if (user && !user.banned) members.set(id, user);
+  }
+
+  const result = new Set<string>();
+  if (mentionsAllMembers(text)) {
+    for (const id of members.keys()) result.add(id);
+  }
+  for (const [id, user] of members) {
+    if (isMentioned(text, [user.username, user.displayName])) result.add(id);
+  }
+  for (const list of store.mentionLists(authorId, serverId)) {
+    if (!mentionsListName(text, list.name)) continue;
+    for (const id of list.memberIds) {
+      if (members.has(id)) result.add(id);
+    }
+  }
+  return result.size > 0 ? [...result] : undefined;
+}
+
+function emitMentionLists(userId: string, serverId: string): MentionList[] {
+  const lists = mentionListsFor(userId, serverId);
+  for (const target of sessions.socketsOf(userId)) {
+    if (sessions.get(target.id)?.serverId === serverId) {
+      target.emit('mentionLists:update', lists);
+    }
+  }
+  return lists;
 }
 
 // Аккаунты общих серверов плюс гости, которые есть только в живых сессиях.
@@ -903,6 +1023,8 @@ function sendInit(socket: AppSocket, account: Account): void {
       : null,
     servers: serverSummaries(account),
     notifications: store.notificationsOf(online.id),
+    sidebarPrefs: store.sidebarPrefsOf(online.id),
+    mentionLists: mentionListsFor(online.id, online.serverId),
     voiceContext: sessions.voiceContextFor(online),
   });
 }
@@ -1249,6 +1371,63 @@ app.post(
 
 // Токен FCM присылает Android-приложение. В отличие от Web Push, он не
 // содержит endpoint и ключей — сервер сам собирает сообщение через Firebase.
+// Долгоживущий поток уведомлений для Android-приложения. Нужен, когда
+// Firebase не настроен или приложение работает без FCM: нативный слой держит
+// соединение в фоновой службе и показывает системные уведомления даже при
+// закрытом WebView.
+app.get(
+  '/api/notify/stream',
+  wrap((req, res) => {
+    const account = accountFromRequest(req);
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+    res.write('retry: 3000\n\n');
+
+    let streams = notifyStreams.get(account.id);
+    if (!streams) {
+      streams = new Set();
+      notifyStreams.set(account.id, streams);
+    }
+    const stream = res;
+    streams.add(stream);
+    // Ограничиваем число параллельных потоков одного аккаунта.
+    while (streams.size > 8) {
+      const oldest = streams.values().next().value as Response | undefined;
+      if (!oldest || oldest === stream) break;
+      streams.delete(oldest);
+      try {
+        oldest.end();
+      } catch {
+        /* поток уже закрыт */
+      }
+    }
+
+    const ping = setInterval(() => {
+      try {
+        stream.write(': ping\n\n');
+      } catch {
+        removeNotifyStream(account.id, stream);
+      }
+    }, 20_000);
+    ping.unref();
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearInterval(ping);
+      removeNotifyStream(account.id, stream);
+    };
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+    res.on('error', cleanup);
+  }),
+);
+
 app.post(
   '/api/push/fcm',
   wrap((req, res) => {
@@ -2108,7 +2287,14 @@ io.on('connection', async (socket: AppSocket) => {
       if (chatTimestamps.length >= 8) throw new HttpError(429, 'Слишком часто. Подождите немного');
       chatTimestamps.push(now);
 
-      const message = {
+      let parentId: string | undefined;
+      if (body.parentId) {
+        const parent = store.messageById(channel.id, body.parentId);
+        if (!parent) throw new HttpError(404, 'Сообщение для ответа не найдено');
+        parentId = parent.parentId ?? parent.id;
+      }
+      const mentionUserIds = resolveMentionUserIds(body.text, userId, channel.serverId);
+      const message: ChatMessage = {
         id: crypto.randomUUID(),
         channelId: channel.id,
         userId,
@@ -2117,19 +2303,28 @@ io.on('connection', async (socket: AppSocket) => {
         role: me.role,
         text: body.text,
         ts: now,
+        ...(parentId ? { parentId } : {}),
+        ...(mentionUserIds ? { mentionUserIds } : {}),
       };
       store.addMessage(message);
       for (const socket of channelSockets(channel)) socket?.emit('chat:message', message);
 
+      const rootMessage = parentId ? store.messageById(channel.id, parentId) : undefined;
       for (const memberId of store.memberIds(channel.serverId)) {
         if (memberId === userId) continue;
         const member = store.membership(channel.serverId, memberId);
         const stored = store.userById(memberId);
         if (!member || !stored || stored.banned) continue;
         if (!isChannelVisible({ id: member.userId, role: member.role, roleIds: member.roleIds }, channel)) continue;
+        if (store.sidebarPrefsOf(memberId).mutedChannels.includes(channel.id)) continue;
         const prefs = store.notificationsOf(memberId);
+        const mentioned =
+          message.mentionUserIds !== undefined
+            ? message.mentionUserIds.includes(memberId)
+            : mentionsAllMembers(body.text) ||
+              isMentioned(body.text, [stored.username, stored.displayName]);
         let type: NotifyEventType | null = null;
-        if (prefs.mentions && isMentioned(body.text, [stored.username, stored.displayName])) {
+        if (prefs.mentions && (rootMessage?.userId === memberId || mentioned)) {
           type = 'mention';
         } else if (prefs.allMessages) {
           type = 'channel';
@@ -2225,6 +2420,291 @@ io.on('connection', async (socket: AppSocket) => {
     const peerId = typeof payload?.userId === 'string' ? payload.userId : '';
     if (!peerId || peerId === userId) return;
     store.markDmRead(userId, peerId);
+  });
+
+  socket.on('chat:react', (payload, ack) => {
+    try {
+      const me = sessions.get(sessionId);
+      if (!me) throw new HttpError(401, 'Сессия не найдена');
+      const channelId = typeof payload?.channelId === 'string' ? payload.channelId : '';
+      const messageId = typeof payload?.messageId === 'string' ? payload.messageId : '';
+      const body = parseBody(reactionSchema, { emoji: payload?.emoji });
+      const channel = store.channelById(channelId);
+      if (!channel) throw new HttpError(404, 'Канал не найден');
+      if (!canAccessChannel(me, channel)) throw new HttpError(403, 'Канал недоступен');
+      const updated = store.toggleMessageReaction(channel.id, messageId, userId, body.emoji);
+      if (!updated) throw new HttpError(404, 'Сообщение не найдено');
+      for (const target of channelSockets(channel)) target?.emit('chat:updated', updated);
+      ack?.({ ok: true });
+    } catch (error) {
+      const message = error instanceof HttpError ? error.message : 'Не удалось изменить реакцию';
+      ack?.({ ok: false, error: message });
+    }
+  });
+
+  socket.on('dm:react', (payload, ack) => {
+    try {
+      if (!sessions.get(sessionId)) throw new HttpError(401, 'Сессия не найдена');
+      const peerId = typeof payload?.peerId === 'string' ? payload.peerId : '';
+      const messageId = typeof payload?.messageId === 'string' ? payload.messageId : '';
+      const body = parseBody(reactionSchema, { emoji: payload?.emoji });
+      if (!peerId || peerId === userId) throw new HttpError(400, 'Некорректный собеседник');
+      const updated = store.toggleDirectReaction(userId, peerId, messageId, body.emoji);
+      if (!updated) throw new HttpError(404, 'Сообщение не найдено');
+      for (const target of new Set([...sessions.socketsOf(userId), ...sessions.socketsOf(peerId)])) {
+        target.emit('dm:updated', updated);
+      }
+      ack?.({ ok: true });
+    } catch (error) {
+      const message = error instanceof HttpError ? error.message : 'Не удалось изменить реакцию';
+      ack?.({ ok: false, error: message });
+    }
+  });
+
+  socket.on('sidebar:set', (payload, ack) => {
+    try {
+      const prefs = store.setSidebarPrefs(userId, payload);
+      for (const target of sessions.socketsOf(userId)) target.emit('sidebar:update', prefs);
+      ack?.({ ok: true, sidebarPrefs: prefs });
+    } catch {
+      ack?.({ ok: false, error: 'Не удалось сохранить настройки сайдбара' });
+    }
+  });
+
+  // Личные списки участников: принадлежат владельцу и серверу, поэтому
+  // рассылаются только его активным сессиям на этом сервере.
+  socket.on('mentionList:create', (payload, ack) => {
+    try {
+      const me = sessions.get(sessionId);
+      if (!me) throw new HttpError(401, 'Сессия не найдена');
+      if (me.isGuest) throw new HttpError(403, 'Гостям недоступны списки участников');
+      const serverId = me.serverId;
+      if (!serverId) throw new HttpError(400, 'Сервер не выбран');
+      const name = normalizeMentionListName(typeof payload?.name === 'string' ? payload.name : '');
+      if (!isValidMentionListName(name)) {
+        throw new HttpError(
+          400,
+          'Название списка: 2–32 символа, буквы, цифры, _, - и точка; слово all занято',
+        );
+      }
+      if (store.mentionLists(userId, serverId).length >= MAX_MENTION_LISTS) {
+        throw new HttpError(400, 'Не больше ' + MAX_MENTION_LISTS + ' списков на сервере');
+      }
+      if (store.mentionListByName(userId, serverId, name)) {
+        throw new HttpError(409, 'Список с таким названием уже есть');
+      }
+      const allowed = new Set(mentionMemberDirectory(serverId).map((member) => member.id));
+      const memberIds = Array.isArray(payload?.memberIds)
+        ? [...new Set<string>(
+            payload.memberIds.filter((id: string) => allowed.has(id)),
+          )].slice(0, MAX_MENTION_LIST_MEMBERS)
+        : [];
+      store.createMentionList(userId, serverId, name, memberIds);
+      const lists = emitMentionLists(userId, serverId);
+      ack?.({ ok: true, lists });
+    } catch (error) {
+      const message = error instanceof HttpError ? error.message : 'Не удалось создать список';
+      ack?.({ ok: false, error: message });
+    }
+  });
+
+  socket.on('mentionList:update', (payload, ack) => {
+    try {
+      const me = sessions.get(sessionId);
+      if (!me) throw new HttpError(401, 'Сессия не найдена');
+      if (me.isGuest) throw new HttpError(403, 'Гостям недоступны списки участников');
+      const serverId = me.serverId;
+      if (!serverId) throw new HttpError(400, 'Сервер не выбран');
+      const id = typeof payload?.id === 'string' ? payload.id : '';
+      const list = store.mentionListById(id);
+      if (!list || list.ownerId !== userId || list.serverId !== serverId) {
+        throw new HttpError(404, 'Список не найден');
+      }
+      const patch: { name?: string; memberIds?: string[] } = {};
+      if (payload?.name !== undefined) {
+        const name = normalizeMentionListName(
+          typeof payload.name === 'string' ? payload.name : '',
+        );
+        if (!isValidMentionListName(name)) {
+          throw new HttpError(
+            400,
+            'Название списка: 2–32 символа, буквы, цифры, _, - и точка; слово all занято',
+          );
+        }
+        if (store.mentionListByName(userId, serverId, name, list.id)) {
+          throw new HttpError(409, 'Список с таким названием уже есть');
+        }
+        patch.name = name;
+      }
+      if (payload?.memberIds !== undefined) {
+        const allowed = new Set(mentionMemberDirectory(serverId).map((member) => member.id));
+        patch.memberIds = Array.isArray(payload.memberIds)
+          ? [...new Set<string>(
+              payload.memberIds.filter((memberId: string) => allowed.has(memberId)),
+            )].slice(0, MAX_MENTION_LIST_MEMBERS)
+          : [];
+      }
+      store.updateMentionList(list.id, patch);
+      const lists = emitMentionLists(userId, serverId);
+      ack?.({ ok: true, lists });
+    } catch (error) {
+      const message = error instanceof HttpError ? error.message : 'Не удалось сохранить список';
+      ack?.({ ok: false, error: message });
+    }
+  });
+
+  socket.on('mentionList:delete', (payload, ack) => {
+    try {
+      const me = sessions.get(sessionId);
+      if (!me) throw new HttpError(401, 'Сессия не найдена');
+      if (me.isGuest) throw new HttpError(403, 'Гостям недоступны списки участников');
+      const serverId = me.serverId;
+      if (!serverId) throw new HttpError(400, 'Сервер не выбран');
+      const id = typeof payload?.id === 'string' ? payload.id : '';
+      const list = store.mentionListById(id);
+      if (!list || list.ownerId !== userId || list.serverId !== serverId) {
+        throw new HttpError(404, 'Список не найден');
+      }
+      store.deleteMentionList(id);
+      const lists = emitMentionLists(userId, serverId);
+      ack?.({ ok: true, lists });
+    } catch (error) {
+      const message = error instanceof HttpError ? error.message : 'Не удалось удалить список';
+      ack?.({ ok: false, error: message });
+    }
+  });
+
+  socket.on('mentionList:members', (ack) => {
+    try {
+      const me = sessions.get(sessionId);
+      if (!me) throw new HttpError(401, 'Сессия не найдена');
+      if (me.isGuest) throw new HttpError(403, 'Гостям недоступны списки участников');
+      if (!me.serverId) throw new HttpError(400, 'Сервер не выбран');
+      ack?.({ ok: true, members: mentionMemberDirectory(me.serverId) });
+    } catch (error) {
+      const message = error instanceof HttpError ? error.message : 'Не удалось загрузить участников';
+      ack?.({ ok: false, error: message });
+    }
+  });
+
+  socket.on('thread:read', (payload) => {
+    const messageId = typeof payload?.messageId === 'string' ? payload.messageId : '';
+    if (!messageId) return;
+    store.markThreadRead(userId, messageId);
+  });
+
+  socket.on('activity:list', (ack) => {
+    try {
+      const me = sessions.get(sessionId);
+      if (!me) throw new HttpError(401, 'Сессия не найдена');
+      const items: ActivityItem[] = [];
+      for (const channel of channelsFor(me)) {
+        if (!canAccessChannel(me, channel)) continue;
+        const list = store.messages(channel.id, 200);
+        const byId = new Map(list.map((message) => [message.id, message]));
+        for (const message of list) {
+          const root = message.parentId ? byId.get(message.parentId) : undefined;
+          const base = {
+            channelId: channel.id,
+            channelName: channel.name,
+            channelType: channel.type,
+            channelPrivate: channel.private,
+          };
+          const mentioned =
+            message.mentionUserIds !== undefined
+              ? message.mentionUserIds.includes(userId)
+              : mentionsAllMembers(message.text) ||
+                isMentioned(message.text, [me.username, me.displayName]);
+          if (message.userId !== userId && mentioned) {
+            items.push({
+              id: `mention:${message.id}`,
+              type: 'mention',
+              ...base,
+              message,
+              root,
+              ts: message.ts,
+            });
+          }
+          if (message.userId === userId) {
+            for (const reaction of message.reactions ?? []) {
+              const actorId = reaction.userIds.find((id) => id !== userId);
+              if (!actorId) continue;
+              items.push({
+                id: `reaction:${message.id}:${reaction.emoji}:${actorId}`,
+                type: 'reaction',
+                ...base,
+                message,
+                root,
+                actorName: store.userById(actorId)?.displayName ?? 'Участник',
+                emoji: reaction.emoji,
+                ts: message.ts,
+              });
+            }
+          }
+          if (message.parentId && root && root.userId === userId && message.userId !== userId) {
+            items.push({
+              id: `reply:${message.id}`,
+              type: 'reply',
+              ...base,
+              message,
+              root,
+              actorName: message.displayName,
+              ts: message.ts,
+            });
+          }
+        }
+      }
+      items.sort((left, right) => right.ts - left.ts);
+      ack?.({ ok: true, items: items.slice(0, 150) });
+    } catch {
+      ack?.({ ok: false, error: 'Не удалось загрузить активность' });
+    }
+  });
+
+  socket.on('threads:list', (ack) => {
+    try {
+      const me = sessions.get(sessionId);
+      if (!me) throw new HttpError(401, 'Сессия не найдена');
+      const threads: ThreadSummary[] = [];
+      for (const channel of channelsFor(me)) {
+        if (!canAccessChannel(me, channel)) continue;
+        const list = store.messages(channel.id, 200);
+        const roots = new Map(list.filter((m) => !m.parentId).map((m) => [m.id, m]));
+        const replies = new Map<string, ChatMessage[]>();
+        for (const message of list) {
+          if (!message.parentId) continue;
+          const bucket = replies.get(message.parentId) ?? [];
+          bucket.push(message);
+          replies.set(message.parentId, bucket);
+        }
+        for (const [rootId, rootReplies] of replies) {
+          const root = roots.get(rootId);
+          if (!root || rootReplies.length === 0) continue;
+          const lastReplyTs = Math.max(...rootReplies.map((reply) => reply.ts));
+          const latestOthers = Math.max(
+            0,
+            ...rootReplies.filter((reply) => reply.userId !== userId).map((reply) => reply.ts),
+          );
+          const readAt = store.threadReadAt(userId, rootId);
+          threads.push({
+            root,
+            channelId: channel.id,
+            channelName: channel.name,
+            channelType: channel.type,
+            channelPrivate: channel.private,
+            replies: rootReplies,
+            lastReplyTs,
+            participated:
+              root.userId === userId || rootReplies.some((reply) => reply.userId === userId),
+            unread: latestOthers > readAt,
+          });
+        }
+      }
+      threads.sort((left, right) => right.lastReplyTs - left.lastReplyTs);
+      ack?.({ ok: true, threads: threads.slice(0, 100) });
+    } catch {
+      ack?.({ ok: false, error: 'Не удалось загрузить обсуждения' });
+    }
   });
 
   socket.on('presence:ping', (ack) => {

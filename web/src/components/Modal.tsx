@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, type ReactNode, type Ref } from 'react';
 import { X } from 'lucide-react';
 import { cn } from '../lib/utils';
 
@@ -10,6 +10,7 @@ export function Modal({
   children,
   footer,
   width = 'max-w-lg',
+  bodyRef,
 }: {
   open: boolean;
   onClose: () => void;
@@ -18,6 +19,7 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   width?: string;
+  bodyRef?: Ref<HTMLDivElement>;
 }) {
   useEffect(() => {
     if (!open) return;
@@ -52,7 +54,9 @@ export function Modal({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">{children}</div>
+        <div ref={bodyRef} className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+          {children}
+        </div>
         {footer && <div className="border-t border-line px-5 py-4">{footer}</div>}
       </div>
     </div>

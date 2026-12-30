@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlignJustify,
   Bell,
   Check,
+  LayoutList,
+  Moon,
+  Sun,
   ChevronDown,
   Headphones,
   Keyboard,
@@ -14,6 +18,7 @@ import {
   RefreshCw,
   Server,
   Shield,
+  SlidersHorizontal,
   ShieldCheck,
   Smartphone,
   UserRound,
@@ -28,6 +33,7 @@ import {
 } from '@tsds/shared';
 import { Modal } from './Modal';
 import { Avatar } from './Avatar';
+import { MentionListsManager } from './MentionListsManager';
 import { useApp } from '../lib/store';
 import { updateSettings, updateNotificationPrefs, toast } from '../lib/actions';
 import { api } from '../lib/api';
@@ -379,6 +385,46 @@ function Section({
   );
 }
 
+type SettingsGroupId = 'general' | 'voice' | 'broadcast' | 'notifications' | 'app';
+
+const SETTINGS_GROUPS: {
+  id: SettingsGroupId;
+  label: string;
+  description: string;
+  icon: typeof Mic;
+}[] = [
+  {
+    id: 'general',
+    label: 'Основное',
+    description: 'Внешний вид, профиль и серверы',
+    icon: SlidersHorizontal,
+  },
+  {
+    id: 'voice',
+    label: 'Голос и звук',
+    description: 'Микрофон, шёпот, звуки и динамики',
+    icon: Mic,
+  },
+  {
+    id: 'broadcast',
+    label: 'Вещание',
+    description: 'Горячие клавиши и приоритет',
+    icon: Radio,
+  },
+  {
+    id: 'notifications',
+    label: 'Уведомления',
+    description: 'Оповещения и списки участников',
+    icon: Bell,
+  },
+  {
+    id: 'app',
+    label: 'Приложение',
+    description: 'Мобильное приложение и оверлей',
+    icon: Smartphone,
+  },
+];
+
 const OVERLAY_ANCHORS: { id: DesktopOverlayAnchor; label: string }[] = [
   { id: 'top-left', label: 'Сверху слева' },
   { id: 'top-center', label: 'Сверху по центру' },
@@ -400,6 +446,10 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const broadcastGroups = useApp((state) => state.broadcastGroups);
   const voiceContext = useApp((state) => state.voiceContext);
   const canBroadcastRole = useCan('broadcast');
+  const theme = useApp((state) => state.theme);
+  const setTheme = useApp((state) => state.setTheme);
+  const sidebarDensity = useApp((state) => state.sidebarDensity);
+  const setSidebarDensity = useApp((state) => state.setSidebarDensity);
   const canBroadcast = voiceContext?.serverId ? voiceContext.canBroadcast : canBroadcastRole;
   const broadcastGroupsForKeys = voiceContext?.serverId ? voiceContext.groups : broadcastGroups;
   // Удержание для вещания появилось в клиенте 1.0.6; старые сборки умеют
@@ -425,6 +475,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [switchingTo, setSwitchingTo] = useState<string | null>(null);
   const [pushStatus, setPushStatus] = useState<PushStatus | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
+  const [activeGroup, setActiveGroup] = useState<SettingsGroupId>('general');
+  const modalBodyRef = useRef<HTMLDivElement>(null);
   const testStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const testGateRef = useRef<AudioWorkletNode | null>(null);
@@ -434,6 +486,28 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const monitorRef = useRef<HTMLAudioElement>(null);
   const inputDevices = devices.filter((device) => device.kind === 'audioinput');
   const outputDevices = devices.filter((device) => device.kind === 'audiooutput');
+  const availableGroups = SETTINGS_GROUPS.filter((group) => {
+    if (group.id === 'broadcast') return canBroadcast;
+    if (group.id === 'app') return Boolean(mobile) || overlayConfigSupported;
+    return true;
+  });
+  const availableGroupIds = availableGroups.map((group) => group.id).join(',');
+
+  useEffect(() => {
+    if (!open) return;
+    setActiveGroup('general');
+  }, [open]);
+
+  useEffect(() => {
+    if (!availableGroups.some((group) => group.id === activeGroup)) {
+      setActiveGroup('general');
+    }
+  }, [availableGroupIds, activeGroup]);
+
+  function selectGroup(group: SettingsGroupId): void {
+    setActiveGroup(group);
+    requestAnimationFrame(() => modalBodyRef.current?.scrollTo({ top: 0 }));
+  }
 
   useEffect(() => {
     if (!open || desktop) return undefined;
@@ -465,7 +539,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       setPushStatus(next);
       toast(
         value ? 'ok' : 'info',
-        value ? 'Уведомления о личных сообщениях включены' : 'Уведомления отключены',
+        value ? 'Уведомления о сообщениях и упоминаниях включены' : 'Уведомления отключены',
       );
     } catch (error) {
       toast(
@@ -974,7 +1048,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       onClose={onClose}
       title="Настройки"
       subtitle="Изменения сохраняются и применяются автоматически"
-      width="max-w-2xl"
+      width="max-w-4xl"
+      bodyRef={modalBodyRef}
       footer={
         <div className="flex justify-end">
           <button className="btn-primary px-5" onClick={onClose}>
@@ -983,8 +1058,128 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         </div>
       }
     >
-      <div className="space-y-6">
-        {me && !me.isGuest && (
+      <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
+        <nav
+          aria-label="Разделы настроек"
+          className="flex gap-1.5 overflow-x-auto pb-1 sm:sticky sm:top-0 sm:w-52 sm:shrink-0 sm:flex-col sm:overflow-visible sm:pb-0"
+        >
+          {availableGroups.map((group) => {
+            const Icon = group.icon;
+            const active = activeGroup === group.id;
+            return (
+              <button
+                key={group.id}
+                type="button"
+                onClick={() => selectGroup(group.id)}
+                aria-current={active ? 'page' : undefined}
+                className={cn(
+                  'flex shrink-0 items-center gap-2 rounded-lg border px-3 py-2 text-left transition sm:w-full',
+                  active
+                    ? 'border-accent/40 bg-accent/15 text-slate-100'
+                    : 'border-transparent text-muted hover:bg-panel3 hover:text-slate-200',
+                )}
+              >
+                <Icon
+                  className={cn('h-4 w-4 shrink-0', active ? 'text-accent' : 'text-muted')}
+                />
+                <span className="min-w-0">
+                  <span className="block text-xs font-medium">{group.label}</span>
+                  <span className="hidden text-[10px] leading-snug text-muted sm:block">
+                    {group.description}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="min-w-0 flex-1 space-y-6">
+        {activeGroup === 'general' && (
+          <Section icon={theme === 'dark' ? Moon : Sun} title="Внешний вид">
+          <div className="space-y-4">
+            <div>
+              <span className="label">Тема приложения</span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTheme('dark')}
+                  className={cn(
+                    'flex items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left transition',
+                    theme === 'dark'
+                      ? 'border-accent/60 bg-accent/15 text-slate-100'
+                      : 'border-line bg-panel/40 text-muted hover:bg-panel3 hover:text-slate-200',
+                  )}
+                  aria-pressed={theme === 'dark'}
+                >
+                  <Moon className="h-4 w-4 shrink-0" />
+                  <span className="min-w-0">
+                    <span className="block text-xs font-medium">Тёмная</span>
+                    <span className="block text-[10px] opacity-70">По умолчанию</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTheme('light')}
+                  className={cn(
+                    'flex items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left transition',
+                    theme === 'light'
+                      ? 'border-accent/60 bg-accent/15 text-slate-100'
+                      : 'border-line bg-panel/40 text-muted hover:bg-panel3 hover:text-slate-200',
+                  )}
+                  aria-pressed={theme === 'light'}
+                >
+                  <Sun className="h-4 w-4 shrink-0" />
+                  <span className="min-w-0">
+                    <span className="block text-xs font-medium">Светлая</span>
+                    <span className="block text-[10px] opacity-70">Дневной режим</span>
+                  </span>
+                </button>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                Цветовая схема применяется сразу и запоминается на этом устройстве.
+              </p>
+            </div>
+            <div>
+              <span className="label">Плотность сайдбара</span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSidebarDensity('comfortable')}
+                  className={cn(
+                    'flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition',
+                    sidebarDensity === 'comfortable'
+                      ? 'border-accent/60 bg-accent/15 text-slate-100'
+                      : 'border-line bg-panel/40 text-muted hover:bg-panel3 hover:text-slate-200',
+                  )}
+                  aria-pressed={sidebarDensity === 'comfortable'}
+                >
+                  <LayoutList className="h-4 w-4 shrink-0" />
+                  <span className="text-xs font-medium">Стандартная</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSidebarDensity('compact')}
+                  className={cn(
+                    'flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition',
+                    sidebarDensity === 'compact'
+                      ? 'border-accent/60 bg-accent/15 text-slate-100'
+                      : 'border-line bg-panel/40 text-muted hover:bg-panel3 hover:text-slate-200',
+                  )}
+                  aria-pressed={sidebarDensity === 'compact'}
+                >
+                  <AlignJustify className="h-4 w-4 shrink-0" />
+                  <span className="text-xs font-medium">Компактная</span>
+                </button>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                Плотность, избранное, разделы и порядок каналов синхронизируются с вашим аккаунтом.
+              </p>
+            </div>
+          </div>
+        </Section>
+        )}
+
+        {activeGroup === 'general' && me && !me.isGuest && (
           <Section icon={UserRound} title="Профиль">
             <div className="space-y-4">
               <div className="flex items-center gap-3 rounded-lg border border-line bg-panel px-3 py-2.5">
@@ -1051,7 +1246,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           </Section>
         )}
 
-        <Section icon={Server} title="Серверы">
+        {activeGroup === 'general' && (
+          <Section icon={Server} title="Серверы">
           <div className="space-y-3">
             <p className="text-[11px] leading-relaxed text-muted">
               Все серверы, на которых вы уже были. Вход на каждом сохраняется отдельно — вернувшись,
@@ -1140,8 +1336,10 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             {serverError && <p className="text-[11px] text-danger">{serverError}</p>}
           </div>
         </Section>
+        )}
 
-        <Section icon={Mic} title="Микрофон">
+        {activeGroup === 'voice' && (
+          <Section icon={Mic} title="Микрофон">
           <div className="space-y-4">
             <div>
               <label className="label">Устройство ввода</label>
@@ -1341,8 +1539,10 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             </div>
           </div>
         </Section>
+        )}
 
-        <Section icon={Keyboard} title="Клавиша микрофона">
+        {activeGroup === 'voice' && (
+          <Section icon={Keyboard} title="Клавиша микрофона">
           <div className="space-y-3">
             <div>
               <label className="label">Клавиша или кнопка мыши</label>
@@ -1370,8 +1570,10 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             )}
           </div>
         </Section>
+        )}
 
-        <Section icon={Users} title="Шёпот">
+        {activeGroup === 'voice' && (
+          <Section icon={Users} title="Шёпот">
           <div className="space-y-4">
             <p className="text-[11px] leading-relaxed text-muted">
               Шёпот слышат только выбранные участники. Остальные в канале и слушатели вещания
@@ -1485,8 +1687,10 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             </div>
           </div>
         </Section>
+        )}
 
-        <Section icon={Bell} title="Уведомления">
+        {activeGroup === 'notifications' && (
+          <Section icon={Bell} title="Уведомления">
           <div className="space-y-2">
             <p className="text-[11px] leading-relaxed text-muted">
               Что показывать, когда вы не смотрите на этот чат: всплывающие уведомления
@@ -1501,8 +1705,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             <Toggle
               checked={notifications.mentions}
               onChange={(value) => updateNotificationPrefs({ mentions: value })}
-              title="Упоминания @ник"
-              description="Когда вас упоминают в любом канале сервера."
+              title="Упоминания @ник, @all и @список"
+              description="Когда вас упоминают лично, через @all или через список участников в любом канале сервера."
             />
             <Toggle
               checked={notifications.allMessages}
@@ -1510,6 +1714,13 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
               title="Все сообщения каналов"
               description="Каждое новое сообщение в текстовых каналах — может быть шумно."
             />
+            {desktop && (
+              <p className="border-t border-line pt-2 text-[11px] leading-relaxed text-muted">
+                На компьютере уведомления показываются системой. Если закрыть окно,
+                LA2Speak остаётся в трее и продолжает их присылать; полностью выйти
+                можно через меню значка в трее.
+              </p>
+            )}
             {!desktop && !mobile && (
               <div className="border-t border-line pt-2">
                 {!pushStatus ? (
@@ -1529,14 +1740,22 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             )}
           </div>
         </Section>
+        )}
 
-        {mobile && (
+        {activeGroup === 'notifications' && !me?.isGuest && (
+          <Section icon={Users} title="Списки участников">
+            <MentionListsManager active={open} />
+          </Section>
+        )}
+
+        {activeGroup === 'app' && mobile && (
           <Section icon={Smartphone} title="Мобильное приложение">
             <div className="space-y-3">
               <p className="text-[11px] leading-relaxed text-muted">
-                Голосовая связь продолжается при заблокированном экране: приложение держит
-                микрофон и звук в фоне. Чтобы система не выгружала его в простое, разрешите
-                уведомления и работу в фоне.
+                Голосовая связь продолжается при заблокированном экране, а уведомления о
+                сообщениях приходят, даже когда приложение закрыто. В шторке будет видно
+                постоянное уведомление о фоновом приёме. Чтобы система не выгружала
+                приложение в простое, разрешите уведомления и работу в фоне.
               </p>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -1560,7 +1779,11 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           </Section>
         )}
 
-        {overlayConfigSupported && overlayConfig && (
+        {activeGroup === 'app' && !mobile && overlayConfigSupported && !overlayConfig && (
+          <p className="text-xs text-muted">Загрузка настроек оверлея…</p>
+        )}
+
+        {activeGroup === 'app' && overlayConfigSupported && overlayConfig && (
           <Section icon={Monitor} title="Оверлей канала">
             <div className="space-y-4">
               <Toggle
@@ -1715,7 +1938,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           </Section>
         )}
 
-        <Section icon={Volume2} title="Звуки">
+        {activeGroup === 'voice' && (
+          <Section icon={Volume2} title="Звуки">
           <div className="space-y-4">
             <Toggle
               checked={settings.soundConnectionLost}
@@ -1743,8 +1967,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             />
           </div>
         </Section>
+        )}
 
-        {canBroadcast && (
+        {activeGroup === 'broadcast' && canBroadcast && (
           <Section icon={Radio} title="Горячие клавиши вещания">
             <div className="space-y-3">
               <div>
@@ -1820,7 +2045,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           </Section>
         )}
 
-        {canBroadcast && (
+        {activeGroup === 'broadcast' && canBroadcast && (
           <Section icon={Radio} title="Приоритетное вещание">
             <div className="space-y-3">
               <p className="text-[11px] leading-relaxed text-muted">
@@ -1887,7 +2112,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           </Section>
         )}
 
-        <Section icon={Volume2} title="Динамики">
+        {activeGroup === 'voice' && (
+          <Section icon={Volume2} title="Динамики">
           <div className="space-y-4">
             <div>
               <label className="label">Устройство вывода</label>
@@ -1929,10 +2155,14 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             </p>
           </div>
         </Section>
+        )}
 
-        <div className="flex items-center gap-2 rounded-lg border border-line bg-panel/50 px-3 py-2 text-[11px] text-muted">
-          <MicOff className="h-3.5 w-3.5" />
-          Совет: если эхо слышат другие — включите эхоподавление и наденьте наушники.
+        {activeGroup === 'voice' && (
+          <div className="flex items-center gap-2 rounded-lg border border-line bg-panel/50 px-3 py-2 text-[11px] text-muted">
+            <MicOff className="h-3.5 w-3.5" />
+            Совет: если эхо слышат другие — включите эхоподавление и наденьте наушники.
+          </div>
+        )}
         </div>
       </div>
     </Modal>

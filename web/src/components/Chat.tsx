@@ -1,12 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, MessageSquare, Send, Shield, ShieldCheck, Trash2 } from 'lucide-react';
-import type { ChatMessage } from '@tsds/shared';
+import {
+  AtSign,
+  ChevronDown,
+  MessageSquare,
+  Reply,
+  Send,
+  Shield,
+  ShieldCheck,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import { MENTION_ALL, type ChatMessage, type OnlineUser } from '@tsds/shared';
 import { Avatar } from './Avatar';
 import { ChatText } from './ChatText';
 import { LabelBadge } from './LabelBadge';
 import { StatusEmoji } from './StatusBadge';
+import { MessageReactions, ReactionButton } from './Reactions';
+import { ThreadPanel } from './ThreadPanel';
+import { MentionListsModal } from './MentionListsManager';
 import { useApp } from '../lib/store';
-import { sendChatMessage } from '../lib/actions';
+import { openThread, sendChatMessage, toggleChatReaction } from '../lib/actions';
 import { getSocket } from '../lib/socket';
 import { useCan } from '../lib/roles';
 import { loadDraft, saveDraft, clearDraft } from '../lib/drafts';
@@ -17,6 +30,17 @@ function sameDay(a: number, b: number): boolean {
 }
 
 const EMPTY_MESSAGES: ChatMessage[] = [];
+
+type MentionOption =
+  | { key: string; kind: 'all' | 'list'; handle: string; title: string; hint: string }
+  | {
+      key: string;
+      kind: 'user';
+      handle: string;
+      title: string;
+      hint: string;
+      user: OnlineUser;
+    };
 
 function draftKey(channelId: string): string {
   return `la2speak.draft.channel.${channelId}`;
@@ -34,9 +58,13 @@ export function Chat({ channelId, placeholder }: { channelId: string; placeholde
   const messages = useApp((state) => state.messages[channelId] ?? EMPTY_MESSAGES);
   const users = useApp((state) => state.users);
   const meId = useApp((state) => state.me?.id);
+  const openThreadId = useApp((state) => state.openThreadId);
+  const setOpenThreadId = useApp((state) => state.setOpenThreadId);
+  const mentionLists = useApp((state) => state.mentionLists);
   const [text, setText] = useState(() => loadDraft(draftKey(channelId)));
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [listsOpen, setListsOpen] = useState(false);
   const [showJump, setShowJump] = useState(false);
   const [dividerBeforeId, setDividerBeforeId] = useState<string | null>(null);
   const [newCount, setNewCount] = useState(0);
@@ -47,11 +75,57 @@ export function Chat({ channelId, placeholder }: { channelId: string; placeholde
   const canModerate = useCan('moderate');
   const isGuest = useApp((state) => state.me?.isGuest ?? false);
 
-  const mentionCandidates = useMemo(() => {
+  const roots = useMemo(() => messages.filter((message) => !message.parentId), [messages]);
+  const repliesByRoot = useMemo(() => {
+    const map = new Map<string, { count: number; last: ChatMessage }>();
+    for (const message of messages) {
+      if (!message.parentId) continue;
+      const entry = map.get(message.parentId);
+      if (!entry) map.set(message.parentId, { count: 1, last: message });
+      else {
+        entry.count += 1;
+        if (message.ts >= entry.last.ts) entry.last = message;
+      }
+    }
+    return map;
+  }, [messages]);
+  const openRoot = openThreadId ? roots.find((message) => message.id === openThreadId) : undefined;
+
+  const mentionCandidates = useMemo<MentionOption[]>(() => {
     if (!mention) return [];
     const needle = mention.query.toLowerCase();
+    const result: MentionOption[] = [];
+    if (!isGuest && (!needle || MENTION_ALL.includes(needle))) {
+      result.push({
+        key: 'all',
+        kind: 'all',
+        handle: MENTION_ALL,
+        title: '@all',
+        hint: 'Все участники сервера',
+      });
+    }
+    if (!isGuest) {
+      let shownLists = 0;
+      for (const list of mentionLists) {
+        if (needle && !list.name.toLowerCase().includes(needle)) continue;
+        const count = list.memberIds.length;
+        result.push({
+          key: `list:${list.id}`,
+          kind: 'list',
+          handle: list.name,
+          title: `@${list.name}`,
+          hint:
+            count === 1
+              ? '1 участник'
+              : count > 0 && count < 5
+                ? `${count} участника`
+                : `${count} участников`,
+        });
+        shownLists += 1;
+        if (shownLists >= 6) break;
+      }
+    }
     const seen = new Set<string>();
-    const result: typeof users = [];
     for (const user of users) {
       if (user.id === meId || seen.has(user.id)) continue;
       seen.add(user.id);
@@ -62,11 +136,18 @@ export function Chat({ channelId, placeholder }: { channelId: string; placeholde
       ) {
         continue;
       }
-      result.push(user);
-      if (result.length >= 8) break;
+      result.push({
+        key: `user:${user.id}`,
+        kind: 'user',
+        handle: user.username?.trim() || user.displayName.replace(/\s+/g, ''),
+        title: user.displayName,
+        hint: `@${user.username}`,
+        user,
+      });
+      if (result.length >= 12) break;
     }
     return result;
-  }, [mention, users, meId]);
+  }, [mention, users, mentionLists, meId, isGuest]);
 
   function scrollToBottom(smooth = false): void {
     const el = listRef.current;
@@ -89,7 +170,7 @@ export function Chat({ channelId, placeholder }: { channelId: string; placeholde
     updateMention(value, caret);
   }
 
-  function insertMention(user: { username: string; displayName: string }): void {
+  function insertMention(handle: string): void {
     if (!mention) return;
     const input = inputRef.current;
     const caret = input?.selectionStart ?? text.length;
@@ -97,7 +178,6 @@ export function Chat({ channelId, placeholder }: { channelId: string; placeholde
       setMention(null);
       return;
     }
-    const handle = user.username?.trim() || user.displayName.replace(/\s+/g, '');
     const inserted = `@${handle} `;
     const next = `${text.slice(0, mention.start)}${inserted}${text.slice(caret)}`;
     setText(next);
@@ -119,13 +199,22 @@ export function Chat({ channelId, placeholder }: { channelId: string; placeholde
     setShowJump(false);
     setDividerBeforeId(null);
     setNewCount(0);
-    lastMessageIdRef.current = messages[messages.length - 1]?.id ?? null;
+    lastMessageIdRef.current = roots[roots.length - 1]?.id ?? null;
     requestAnimationFrame(() => scrollToBottom());
   }, [channelId]);
 
   useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ key?: string }>).detail;
+      if (detail?.key === draftKey(channelId)) setText('');
+    };
+    window.addEventListener('la2speak:draft-cleared', handler);
+    return () => window.removeEventListener('la2speak:draft-cleared', handler);
+  }, [channelId]);
+
+  useEffect(() => {
     const previousLastId = lastMessageIdRef.current;
-    const lastId = messages[messages.length - 1]?.id ?? null;
+    const lastId = roots[roots.length - 1]?.id ?? null;
     lastMessageIdRef.current = lastId;
     if (!lastId || !previousLastId || lastId === previousLastId) {
       if (stickToBottom.current) scrollToBottom();
@@ -135,12 +224,12 @@ export function Chat({ channelId, placeholder }: { channelId: string; placeholde
       scrollToBottom();
       return;
     }
-    const previousIndex = messages.findIndex((message) => message.id === previousLastId);
-    const firstNew = previousIndex >= 0 ? messages[previousIndex + 1] : undefined;
-    const added = previousIndex >= 0 ? messages.length - previousIndex - 1 : 1;
+    const previousIndex = roots.findIndex((message) => message.id === previousLastId);
+    const firstNew = previousIndex >= 0 ? roots[previousIndex + 1] : undefined;
+    const added = previousIndex >= 0 ? roots.length - previousIndex - 1 : 1;
     if (firstNew) setDividerBeforeId((current) => current ?? firstNew.id);
     setNewCount((current) => current + Math.max(1, added));
-  }, [messages]);
+  }, [roots]);
 
   useEffect(() => {
     const input = inputRef.current;
@@ -181,7 +270,7 @@ export function Chat({ channelId, placeholder }: { channelId: string; placeholde
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 flex-1 flex-col">
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={listRef}
@@ -198,7 +287,7 @@ export function Chat({ channelId, placeholder }: { channelId: string; placeholde
           }}
           className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
         >
-          {messages.length === 0 ? (
+          {roots.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted">
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-line bg-panel2">
                 <MessageSquare className="h-5 w-5" />
@@ -214,8 +303,8 @@ export function Chat({ channelId, placeholder }: { channelId: string; placeholde
             </div>
           ) : (
             <div className="space-y-0.5">
-              {messages.map((message, index) => {
-                const previous = messages[index - 1];
+              {roots.map((message, index) => {
+                const previous = roots[index - 1];
                 const newDay = !previous || !sameDay(previous.ts, message.ts);
                 const grouped =
                   !newDay &&
@@ -298,16 +387,64 @@ export function Chat({ channelId, placeholder }: { channelId: string; placeholde
                           </div>
                         )}
                         <ChatText text={message.text} />
+                        <MessageReactions
+                          reactions={message.reactions}
+                          meId={meId}
+                          onToggle={(emoji) =>
+                            toggleChatReaction(channelId, message.id, emoji)
+                          }
+                        />
+                        {(() => {
+                          const thread = repliesByRoot.get(message.id);
+                          if (!thread) return null;
+                          const last = thread.last;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => openThread(channelId, message.id)}
+                              className="mt-1.5 flex max-w-full items-center gap-1.5 rounded-lg border border-line bg-panel/40 px-2 py-1 text-[11px] transition hover:border-accent/40 hover:bg-panel2"
+                            >
+                              <MessageSquare className="h-3 w-3 shrink-0 text-accent" />
+                              <span className="shrink-0 font-semibold text-accent">
+                                {thread.count}{' '}
+                                {thread.count === 1
+                                  ? 'ответ'
+                                  : thread.count < 5
+                                    ? 'ответа'
+                                    : 'ответов'}
+                              </span>
+                              <span className="min-w-0 truncate text-muted">
+                                {last.displayName}: {last.text}
+                              </span>
+                            </button>
+                          );
+                        })()}
                       </div>
-                      {canModerate && (
+                      <div className="absolute right-2 top-1 flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                        <ReactionButton
+                          onToggle={(emoji) =>
+                            toggleChatReaction(channelId, message.id, emoji)
+                          }
+                        />
                         <button
-                          onClick={() => deleteMessage(message)}
-                          className="absolute right-2 top-1.5 rounded-md p-1 text-muted opacity-0 transition hover:bg-danger/15 hover:text-danger group-hover:opacity-100"
-                          title="Удалить сообщение"
+                          type="button"
+                          onClick={() => openThread(channelId, message.id)}
+                          className="rounded-md p-1 text-muted transition hover:bg-panel3 hover:text-slate-100"
+                          title="Ответить в ветке"
+                          aria-label="Ответить в ветке"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Reply className="h-3.5 w-3.5" />
                         </button>
-                      )}
+                        {canModerate && (
+                          <button
+                            onClick={() => deleteMessage(message)}
+                            className="rounded-md p-1 text-muted transition hover:bg-danger/15 hover:text-danger"
+                            title="Удалить сообщение"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -329,29 +466,58 @@ export function Chat({ channelId, placeholder }: { channelId: string; placeholde
       </div>
 
       <div className="relative border-t border-line p-3">
-        {mention && mentionCandidates.length > 0 && (
-          <div className="absolute bottom-full left-3 right-3 z-30 mb-1 max-h-56 overflow-y-auto rounded-xl border border-line bg-panel2 p-1 shadow-panel">
-            {mentionCandidates.map((user, index) => (
+        {mention && (mentionCandidates.length > 0 || !isGuest) && (
+          <div className="absolute bottom-full left-3 right-3 z-30 mb-1 max-h-64 overflow-y-auto rounded-xl border border-line bg-panel2 p-1 shadow-panel">
+            {mentionCandidates.map((option, index) => (
               <button
-                key={user.id}
+                key={option.key}
                 type="button"
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => insertMention(user)}
+                onClick={() => insertMention(option.handle)}
                 onMouseEnter={() => setMentionIndex(index)}
                 className={cn(
                   'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition',
                   index === mentionIndex ? 'bg-accent/15' : 'hover:bg-white/[0.04]',
                 )}
               >
-                <Avatar id={user.id} name={user.displayName} size="xs" />
+                {option.kind === 'user' ? (
+                  <Avatar id={option.user.id} name={option.user.displayName} size="xs" />
+                ) : (
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
+                    {option.kind === 'all' ? (
+                      <Users className="h-3 w-3" />
+                    ) : (
+                      <AtSign className="h-3 w-3" />
+                    )}
+                  </span>
+                )}
                 <span className="min-w-0 flex-1 truncate text-xs font-medium text-slate-100">
-                  {user.displayName}
+                  {option.title}
                 </span>
                 <span className="shrink-0 truncate text-[10px] text-muted">
-                  @{user.username}
+                  {option.hint}
                 </span>
               </button>
             ))}
+            {!isGuest && (
+              <button
+                type="button"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  setMention(null);
+                  setListsOpen(true);
+                }}
+                className={cn(
+                  'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-muted transition hover:bg-white/[0.04] hover:text-slate-100',
+                  mentionCandidates.length > 0 && 'mt-1 border-t border-line pt-2',
+                )}
+              >
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-panel3">
+                  <Users className="h-3 w-3" />
+                </span>
+                Настроить списки участников…
+              </button>
+            )}
           </div>
         )}
         <div className="flex items-end gap-2 rounded-xl border border-line bg-panel2 px-3 py-2 focus-within:border-accent/60">
@@ -375,7 +541,9 @@ export function Chat({ channelId, placeholder }: { channelId: string; placeholde
                 }
                 if (event.key === 'Enter' || event.key === 'Tab') {
                   event.preventDefault();
-                  insertMention(mentionCandidates[mentionIndex] ?? mentionCandidates[0]);
+                  insertMention(
+                    (mentionCandidates[mentionIndex] ?? mentionCandidates[0]).handle,
+                  );
                   return;
                 }
                 if (event.key === 'Escape') {
@@ -416,10 +584,34 @@ export function Chat({ channelId, placeholder }: { channelId: string; placeholde
             <Send className="h-4 w-4" />
           </button>
         </div>
-        <p className="mt-1.5 px-1 text-[10px] text-muted/70">
-          Enter — отправить · Shift + Enter — новая строка · @ — упомянуть участника
-        </p>
+        <div className="mt-1.5 flex items-center justify-between gap-2 px-1">
+          <p className="text-[10px] text-muted/70">
+            Enter — отправить · Shift + Enter — новая строка · @ — упомянуть участника
+            {!isGuest ? ', @all или список' : ''}
+          </p>
+          {!isGuest && (
+            <button
+              type="button"
+              onClick={() => setListsOpen(true)}
+              className="flex shrink-0 items-center gap-1 text-[10px] font-medium text-muted transition hover:text-accent"
+              title="Личные списки участников для @упоминаний"
+            >
+              <AtSign className="h-3 w-3" />
+              Списки участников
+            </button>
+          )}
+        </div>
       </div>
+
+      {openRoot && (
+        <ThreadPanel
+          channelId={channelId}
+          rootId={openRoot.id}
+          onClose={() => setOpenThreadId(null)}
+        />
+      )}
+
+      <MentionListsModal open={listsOpen} onClose={() => setListsOpen(false)} />
     </div>
   );
 }

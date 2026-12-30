@@ -11,16 +11,23 @@ import type {
   ChatMessage,
   DirectMessage,
   DmConversation,
+  MentionList,
   NotificationPrefs,
   Role,
   RolePermissions,
   UserStatus,
+  UserSidebarPrefs,
+  CustomChannelSection,
+  MessageReaction,
 } from '@tsds/shared';
 import {
   BASE_ROLES,
   DEFAULT_NOTIFICATION_PREFS,
+  DEFAULT_USER_SIDEBAR_PREFS,
+  MAX_MENTION_LIST_MEMBERS,
   NO_PERMISSIONS,
   activeStatus,
+  isValidMentionListName,
 } from '@tsds/shared';
 
 // Аккаунт общий для всего сервиса: один логин и пароль, а серверы — это
@@ -39,6 +46,8 @@ export interface StoredUser {
   notifications?: NotificationPrefs;
   // Статус как в Slack: смайлик и короткий текст.
   status?: UserStatus;
+  // Личные настройки сайдбара, синхронизируемые между устройствами.
+  sidebarPrefs?: UserSidebarPrefs;
   // Общий администратор платформы: входит на любой сервер под своим логином.
   platformAdmin?: boolean;
   platformLogin?: string;
@@ -87,6 +96,11 @@ export interface StoredBroadcastGroup extends BroadcastGroup {
   serverId: string;
 }
 
+export interface StoredMentionList extends MentionList {
+  serverId: string;
+  ownerId: string;
+}
+
 // Подписка браузера на Web Push. Endpoint уникален для установленного PWA
 // и меняется при переустановке, поэтому храним несколько подписок на аккаунт.
 export interface StoredPushSubscription {
@@ -122,12 +136,15 @@ interface StoreData {
   users: StoredUser[];
   channels: StoredChannel[];
   broadcastGroups: StoredBroadcastGroup[];
+  mentionLists: StoredMentionList[];
   roles: StoredRole[];
   messages: Record<string, ChatMessage[]>;
   // Личные сообщения: ключ — пара идентификаторов аккаунтов в стабильном порядке.
   directMessages: Record<string, DirectMessage[]>;
   // Время последнего прочитанного сообщения: userId -> peerId -> timestamp.
   dmReads: Record<string, Record<string, number>>;
+  // Время последнего прочитанного обсуждения: userId -> rootMessageId -> timestamp.
+  threadReads: Record<string, Record<string, number>>;
   pushSubscriptions: Record<string, StoredPushSubscription[]>;
   fcmTokens: Record<string, StoredFcmToken[]>;
   apnsTokens: Record<string, StoredApnsToken[]>;
@@ -138,6 +155,93 @@ const MESSAGES_PER_CONVERSATION = 200;
 
 function conversationKey(a: string, b: string): string {
   return a < b ? `${a}|${b}` : `${b}|${a}`;
+}
+
+function uniqueStrings(value: unknown, limit = 2000): string[] {
+  if (!Array.isArray(value)) return [];
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+    if (result.length >= limit) break;
+  }
+  return result;
+}
+
+function normalizeSidebarPrefs(
+  value: unknown,
+  fallback: UserSidebarPrefs = DEFAULT_USER_SIDEBAR_PREFS,
+): UserSidebarPrefs {
+  const source =
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const collapsed: Record<string, boolean> = { ...fallback.collapsed };
+  if (source.collapsed && typeof source.collapsed === 'object' && !Array.isArray(source.collapsed)) {
+    for (const [key, flag] of Object.entries(source.collapsed as Record<string, unknown>)) {
+      if (typeof flag === 'boolean' && key.length <= 80) collapsed[key] = flag;
+    }
+  }
+  const rawWidth = Number(source.width);
+  const width =
+    source.width !== undefined && Number.isFinite(rawWidth)
+      ? Math.round(Math.min(420, Math.max(220, rawWidth)))
+      : fallback.width;
+  const sections: CustomChannelSection[] = [];
+  if (Array.isArray(source.sections)) {
+    const seen = new Set<string>();
+    for (const item of source.sections) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const entry = item as Record<string, unknown>;
+      const id = typeof entry.id === 'string' ? entry.id.trim().slice(0, 80) : '';
+      const name = typeof entry.name === 'string' ? entry.name.trim().slice(0, 60) : '';
+      if (!id || !name || seen.has(id)) continue;
+      seen.add(id);
+      sections.push({
+        id,
+        name,
+        channelIds: uniqueStrings(entry.channelIds, 500),
+      });
+      if (sections.length >= 30) break;
+    }
+  }
+  return {
+    collapsed,
+    order: uniqueStrings(source.order),
+    width,
+    favorites: uniqueStrings(source.favorites),
+    favoriteDms: uniqueStrings(source.favoriteDms),
+    mutedChannels: uniqueStrings(source.mutedChannels),
+    hidden: typeof source.hidden === 'boolean' ? source.hidden : fallback.hidden,
+    density: source.density === 'compact' ? 'compact' : 'comfortable',
+    sections,
+  };
+}
+
+function toggleReactionList(
+  reactions: MessageReaction[] | undefined,
+  userId: string,
+  emoji: string,
+): MessageReaction[] {
+  const next = (reactions ?? []).map((reaction) => ({
+    emoji: reaction.emoji,
+    userIds: [...reaction.userIds],
+  }));
+  const existing = next.find((reaction) => reaction.emoji === emoji);
+  if (existing) {
+    if (existing.userIds.includes(userId)) {
+      existing.userIds = existing.userIds.filter((id) => id !== userId);
+    } else {
+      existing.userIds.push(userId);
+    }
+  } else {
+    next.push({ emoji, userIds: [userId] });
+  }
+  return next.filter((reaction) => reaction.userIds.length > 0);
 }
 
 function inviteCode(): string {
@@ -224,10 +328,12 @@ export class Store {
       users: [],
       channels: serverSeedChannels(server.id),
       broadcastGroups: [],
+      mentionLists: [],
       roles: [],
       messages: {},
       directMessages: {},
       dmReads: {},
+      threadReads: {},
       pushSubscriptions: {},
       fcmTokens: {},
       apnsTokens: {},
@@ -310,6 +416,7 @@ export class Store {
         ...(group as unknown as BroadcastGroup),
         serverId: server.id,
       })),
+      mentionLists: [],
       roles: legacyRoles.map((role) => ({
         ...(role as unknown as Role),
         serverId: server.id,
@@ -317,6 +424,7 @@ export class Store {
       messages: (raw.messages as Record<string, ChatMessage[]>) ?? {},
       directMessages: (raw.directMessages as Record<string, DirectMessage[]>) ?? {},
       dmReads: (raw.dmReads as Record<string, Record<string, number>>) ?? {},
+      threadReads: (raw.threadReads as Record<string, Record<string, number>>) ?? {},
       pushSubscriptions: (raw.pushSubscriptions as Record<string, StoredPushSubscription[]>) ?? {},
       fcmTokens: (raw.fcmTokens as Record<string, StoredFcmToken[]>) ?? {},
       apnsTokens: (raw.apnsTokens as Record<string, StoredApnsToken[]>) ?? {},
@@ -328,10 +436,12 @@ export class Store {
     this.data.users ??= [];
     this.data.channels ??= [];
     this.data.broadcastGroups ??= [];
+    this.data.mentionLists ??= [];
     this.data.roles ??= [];
     this.data.messages ??= {};
     this.data.directMessages ??= {};
     this.data.dmReads ??= {};
+    this.data.threadReads ??= {};
     this.data.pushSubscriptions ??= {};
     this.data.fcmTokens ??= {};
     this.data.apnsTokens ??= {};
@@ -373,6 +483,7 @@ export class Store {
         ...DEFAULT_NOTIFICATION_PREFS,
         ...(user.notifications ?? {}),
       };
+      user.sidebarPrefs = normalizeSidebarPrefs(user.sidebarPrefs);
       if (user.platformAdmin && typeof user.platformLogin === 'string' && user.platformLogin.trim()) {
         user.platformLogin = user.platformLogin.trim().toLowerCase();
       } else {
@@ -399,6 +510,20 @@ export class Store {
       role.permissions = { ...NO_PERMISSIONS, ...(role.permissions ?? {}) };
     }
     for (const group of this.data.broadcastGroups) group.serverId ??= fallbackServerId;
+    this.data.mentionLists = this.data.mentionLists
+      .filter(
+        (list) =>
+          list &&
+          typeof list.id === 'string' &&
+          typeof list.serverId === 'string' &&
+          typeof list.ownerId === 'string' &&
+          isValidMentionListName(list.name),
+      )
+      .map((list) => ({
+        ...list,
+        memberIds: uniqueStrings(list.memberIds, MAX_MENTION_LIST_MEMBERS),
+        createdAt: Number(list.createdAt) || Date.now(),
+      }));
 
     this.ensureGuestChannel(fallbackServerId);
   }
@@ -568,6 +693,7 @@ export class Store {
     this.data.broadcastGroups = this.data.broadcastGroups.filter(
       (group) => group.serverId !== serverId,
     );
+    this.data.mentionLists = this.data.mentionLists.filter((list) => list.serverId !== serverId);
     for (const channelId of channelIds) delete this.data.messages[channelId];
     for (const user of this.data.users) {
       if (user.lastServerId === serverId) delete user.lastServerId;
@@ -668,6 +794,13 @@ export class Store {
     for (const group of this.data.broadcastGroups) {
       if (group.serverId !== serverId) continue;
       group.memberIds = group.memberIds.filter((id) => id !== userId);
+    }
+    this.data.mentionLists = this.data.mentionLists.filter(
+      (list) => !(list.serverId === serverId && list.ownerId === userId),
+    );
+    for (const list of this.data.mentionLists) {
+      if (list.serverId !== serverId) continue;
+      list.memberIds = list.memberIds.filter((id) => id !== userId);
     }
     for (const channel of this.data.channels) {
       if (channel.serverId !== serverId) continue;
@@ -868,6 +1001,10 @@ export class Store {
 
     for (const group of this.data.broadcastGroups) {
       group.memberIds = group.memberIds.filter((memberId) => memberId !== id);
+    }
+    this.data.mentionLists = this.data.mentionLists.filter((list) => list.ownerId !== id);
+    for (const list of this.data.mentionLists) {
+      list.memberIds = list.memberIds.filter((memberId) => memberId !== id);
     }
     for (const channel of this.data.channels) {
       channel.memberIds = (channel.memberIds ?? []).filter((memberId) => memberId !== id);
@@ -1178,6 +1315,73 @@ export class Store {
     return removed;
   }
 
+  // ---------- личные списки участников ----------
+
+  mentionLists(ownerId: string, serverId: string): StoredMentionList[] {
+    return this.data.mentionLists.filter(
+      (list) => list.ownerId === ownerId && list.serverId === serverId,
+    );
+  }
+
+  mentionListById(id: string): StoredMentionList | undefined {
+    return this.data.mentionLists.find((list) => list.id === id);
+  }
+
+  mentionListByName(
+    ownerId: string,
+    serverId: string,
+    name: string,
+    exceptId?: string,
+  ): StoredMentionList | undefined {
+    const normalized = name.trim().toLowerCase();
+    return this.data.mentionLists.find(
+      (list) =>
+        list.ownerId === ownerId &&
+        list.serverId === serverId &&
+        list.id !== exceptId &&
+        list.name.toLowerCase() === normalized,
+    );
+  }
+
+  createMentionList(
+    ownerId: string,
+    serverId: string,
+    name: string,
+    memberIds: string[],
+  ): StoredMentionList {
+    const list: StoredMentionList = {
+      id: crypto.randomUUID(),
+      serverId,
+      ownerId,
+      name: name.trim(),
+      memberIds: [...new Set(memberIds)],
+      createdAt: Date.now(),
+    };
+    this.data.mentionLists.push(list);
+    this.saveNow();
+    return list;
+  }
+
+  updateMentionList(
+    id: string,
+    patch: { name?: string; memberIds?: string[] },
+  ): StoredMentionList | undefined {
+    const list = this.mentionListById(id);
+    if (!list) return undefined;
+    if (patch.name !== undefined) list.name = patch.name.trim();
+    if (patch.memberIds !== undefined) list.memberIds = [...new Set(patch.memberIds)];
+    this.saveNow();
+    return list;
+  }
+
+  deleteMentionList(id: string): boolean {
+    const before = this.data.mentionLists.length;
+    this.data.mentionLists = this.data.mentionLists.filter((list) => list.id !== id);
+    const removed = this.data.mentionLists.length !== before;
+    if (removed) this.saveNow();
+    return removed;
+  }
+
   // ---------- сообщения ----------
 
   messages(channelId: string, limit = 100): ChatMessage[] {
@@ -1201,11 +1405,30 @@ export class Store {
   deleteMessage(channelId: string, messageId: string): boolean {
     const list = this.data.messages[channelId];
     if (!list) return false;
-    const index = list.findIndex((m) => m.id === messageId);
-    if (index === -1) return false;
-    list.splice(index, 1);
+    const exists = list.some((m) => m.id === messageId);
+    if (!exists) return false;
+    this.data.messages[channelId] = list.filter(
+      (m) => m.id !== messageId && m.parentId !== messageId,
+    );
     this.saveSoon();
     return true;
+  }
+
+  messageById(channelId: string, messageId: string): ChatMessage | undefined {
+    return this.data.messages[channelId]?.find((message) => message.id === messageId);
+  }
+
+  toggleMessageReaction(
+    channelId: string,
+    messageId: string,
+    userId: string,
+    emoji: string,
+  ): ChatMessage | undefined {
+    const message = this.messageById(channelId, messageId);
+    if (!message) return undefined;
+    message.reactions = toggleReactionList(message.reactions, userId, emoji);
+    this.saveSoon();
+    return message;
   }
 
   // ---------- личные сообщения ----------
@@ -1223,6 +1446,20 @@ export class Store {
       list.splice(0, list.length - MESSAGES_PER_CONVERSATION);
     }
     this.saveSoon();
+  }
+
+  toggleDirectReaction(
+    userId: string,
+    peerId: string,
+    messageId: string,
+    emoji: string,
+  ): DirectMessage | undefined {
+    const list = this.data.directMessages[conversationKey(userId, peerId)];
+    const message = list?.find((item) => item.id === messageId);
+    if (!message) return undefined;
+    message.reactions = toggleReactionList(message.reactions, userId, emoji);
+    this.saveSoon();
+    return message;
   }
 
   dmConversations(userId: string): DmConversation[] {
@@ -1260,6 +1497,37 @@ export class Store {
     const reads = (this.data.dmReads[userId] ??= {});
     reads[peerId] = Math.max(reads[peerId] ?? 0, lastTs);
     this.saveSoon();
+  }
+
+  // ---------- прочитанные обсуждения ----------
+
+  threadReadAt(userId: string, rootId: string): number {
+    return this.data.threadReads[userId]?.[rootId] ?? 0;
+  }
+
+  markThreadRead(userId: string, rootId: string): void {
+    const reads = (this.data.threadReads[userId] ??= {});
+    const next = Math.max(reads[rootId] ?? 0, Date.now());
+    if (reads[rootId] === next) return;
+    reads[rootId] = next;
+    this.saveSoon();
+  }
+
+  // ---------- настройки сайдбара ----------
+
+  sidebarPrefsOf(userId: string): UserSidebarPrefs {
+    const stored = this.userById(userId)?.sidebarPrefs;
+    return normalizeSidebarPrefs(stored);
+  }
+
+  setSidebarPrefs(userId: string, prefs: unknown): UserSidebarPrefs {
+    const user = this.data.users.find((item) => item.id === userId);
+    const current = this.sidebarPrefsOf(userId);
+    if (!user) return current;
+    const next = normalizeSidebarPrefs(prefs, current);
+    user.sidebarPrefs = next;
+    this.saveNow();
+    return next;
   }
 
   // ---------- настройки уведомлений ----------

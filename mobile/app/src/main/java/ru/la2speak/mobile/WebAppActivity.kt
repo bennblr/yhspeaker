@@ -123,9 +123,15 @@ class WebAppActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        AppVisibility.webAppForeground = true
         if (!::webView.isInitialized) return
         NativeEvents.attach(webView)
         if (pageReady) NativeEvents.emit("resume")
+    }
+
+    override fun onPause() {
+        AppVisibility.webAppForeground = false
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -144,6 +150,7 @@ class WebAppActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        AppVisibility.webAppForeground = false
         pendingDm?.let { AppPrefs.setPendingDm(this, it) }
         pendingChannelId?.let { AppPrefs.setPendingChannel(this, it, pendingChannelServerId) }
         if (::webView.isInitialized) {
@@ -179,8 +186,33 @@ class WebAppActivity : AppCompatActivity() {
             "request-notifications" -> requestNotificationPermission()
             "request-battery-optimization" -> PowerHelper.requestIgnoreBatteryOptimizations(this)
             "request-push-token" -> requestPushToken()
+            "notify-auth" -> updateNotifyAuth(command)
             "notify" -> showNotification(command)
             "open-url" -> openExternal(command.optString("url"))
+        }
+    }
+
+    private fun updateNotifyAuth(command: JSONObject) {
+        val notifyToken = command.optString("token", "")
+        if (notifyToken.isBlank()) {
+            AppPrefs.setNotifyAuth(this, null)
+            NotifyService.stop(this)
+            return
+        }
+        val rawServer = command.optString("serverUrl", "")
+        val resolved = ServerUrl.normalize(rawServer) ?: serverUrl
+        val usesFcm = if (command.has("fcm")) {
+            command.optBoolean("fcm", false)
+        } else {
+            AppPrefs.notifyUsesFcm(this)
+        }
+        AppPrefs.setNotifyAuth(this, notifyToken, resolved, usesFcm)
+        val canUseFcm = usesFcm && FirebaseApp.getApps(this).isNotEmpty()
+        if (canUseFcm) {
+            NotifyService.stop(this)
+            sendPushToken()
+        } else {
+            NotifyService.start(this)
         }
     }
 

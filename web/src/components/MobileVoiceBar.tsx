@@ -55,7 +55,7 @@ export function MobileVoiceBar() {
   }
 
   return (
-    <div className="flex shrink-0 items-center gap-1.5 border-b border-line bg-[#0d1017] px-2.5 py-2 md:hidden">
+    <div className="flex shrink-0 items-center gap-1.5 border-b border-line bg-panel2 px-2.5 py-2 md:hidden">
       <button
         type="button"
         disabled={micDisabled}

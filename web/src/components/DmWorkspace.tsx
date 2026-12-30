@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, MessageCircle, Search, SquarePen } from 'lucide-react';
+import { ArrowLeft, MessageCircle, Search, SquarePen, Star } from 'lucide-react';
 import type { DmConversation } from '@tsds/shared';
 import { Avatar } from './Avatar';
 import { LabelBadge } from './LabelBadge';
 import { StatusEmoji } from './StatusBadge';
 import { DirectChat } from './DirectChat';
 import { NewDmDialog } from './NewDmDialog';
+import { TopBarActions } from './TopBarActions';
 import { useApp } from '../lib/store';
 import { closeDmScreen, openDirectChat } from '../lib/actions';
 import { cn, formatTime } from '../lib/utils';
@@ -47,16 +48,19 @@ function ConversationRow({
   meId: string | undefined;
 }) {
   const { peer, last } = conversation;
+  const favorite = useApp((state) => state.favoriteDms.includes(peer.id));
+  const toggleFavoriteDm = useApp((state) => state.toggleFavoriteDm);
   const livePeer = useApp((state) => state.users.find((user) => user.id === peer.id));
   const status = livePeer ? livePeer.status : peer.status;
   const own = last?.from.id === meId;
   const preview = last ? `${own ? 'Вы: ' : ''}${last.text.replace(/\s+/g, ' ')}` : 'Нет сообщений';
   return (
+    <div className="group relative">
     <button
       type="button"
       onClick={() => openDirectChat(peer)}
       className={cn(
-        'flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition',
+        'flex w-full items-center gap-3 rounded-xl px-3 py-2.5 pr-9 text-left transition',
         active ? 'bg-accent/15' : 'hover:bg-white/[0.04]',
       )}
     >
@@ -64,7 +68,7 @@ function ConversationRow({
         <Avatar id={peer.id} name={peer.displayName} size="md" />
         <span
           className={cn(
-            'absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-[#0e1219]',
+            'absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-panel',
             online ? 'bg-ok' : 'bg-slate-600',
           )}
           title={online ? 'В сети' : 'Не в сети'}
@@ -105,10 +109,34 @@ function ConversationRow({
         </div>
       </div>
     </button>
+    <button
+      type="button"
+      onClick={(event) => {
+        event.stopPropagation();
+        toggleFavoriteDm(peer.id);
+      }}
+      className={cn(
+        'absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg transition hover:bg-panel3',
+        favorite
+          ? 'text-amber-300 opacity-100'
+          : 'text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
+      )}
+      title={favorite ? 'Убрать из избранного' : 'В избранное'}
+      aria-label={favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
+    >
+      <Star className={cn('h-3.5 w-3.5', favorite && 'fill-current')} />
+    </button>
+    </div>
   );
 }
 
-export function DmWorkspace() {
+export function DmWorkspace({
+  onOpenSettings,
+  onOpenAdmin,
+}: {
+  onOpenSettings: () => void;
+  onOpenAdmin: () => void;
+}) {
   const me = useApp((state) => state.me);
   const users = useApp((state) => state.users);
   const conversations = useApp((state) => state.dmConversations);
@@ -136,7 +164,7 @@ export function DmWorkspace() {
   }, [conversations, query]);
 
   return (
-    <div className="flex min-h-0 flex-1 bg-[#0b0e14]">
+    <div className="flex min-h-0 flex-1 bg-bg">
       <aside
         className={cn(
           'min-h-0 flex-col border-r border-line bg-panel/40 md:flex md:w-[336px] md:shrink-0',
@@ -222,14 +250,22 @@ export function DmWorkspace() {
 
       <section
         className={cn(
-          'min-h-0 min-w-0 flex-1 flex-col md:flex',
+          'relative min-h-0 min-w-0 flex-1 flex-col md:flex',
           dmPeer ? 'flex' : 'hidden',
         )}
       >
         {dmPeer ? (
-          <DirectChat key={dmPeer.id} peer={dmPeer} />
+          <DirectChat
+            key={dmPeer.id}
+            peer={dmPeer}
+            onOpenSettings={onOpenSettings}
+            onOpenAdmin={onOpenAdmin}
+          />
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted">
+            <div className="absolute right-3 top-3 hidden md:block">
+              <TopBarActions onOpenSettings={onOpenSettings} onOpenAdmin={onOpenAdmin} />
+            </div>
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-line bg-panel2">
               <MessageCircle className="h-6 w-6" />
             </div>

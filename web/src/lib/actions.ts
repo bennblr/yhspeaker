@@ -13,9 +13,11 @@ import {
   type BroadcastGroup,
   type Channel,
   type DmCandidate,
+  type ActivityItem,
   type NotificationPrefs,
   type OnlineUser,
   type PingResult,
+  type ThreadSummary,
   type UserStatus,
 } from '@tsds/shared';
 
@@ -470,7 +472,7 @@ export function sendDirectMessage(peerId: string, text: string): void {
   });
 }
 
-export function sendChatMessage(channelId: string, text: string): void {
+export function sendChatMessage(channelId: string, text: string, parentId?: string): void {
   const trimmed = text.trim();
   if (!trimmed) return;
   const socket = getSocket();
@@ -478,9 +480,78 @@ export function sendChatMessage(channelId: string, text: string): void {
     toast('error', 'Нет соединения с сервером');
     return;
   }
-  socket.emit('chat:send', { channelId, text: trimmed }, (result) => {
-    if (!result.ok) toast('error', result.error ?? 'Сообщение не отправлено');
+  socket.emit(
+    'chat:send',
+    { channelId, text: trimmed, ...(parentId ? { parentId } : {}) },
+    (result) => {
+      if (!result.ok) toast('error', result.error ?? 'Сообщение не отправлено');
+    },
+  );
+}
+
+export function toggleChatReaction(channelId: string, messageId: string, emoji: string): void {
+  const socket = getSocket();
+  if (!socket?.connected) {
+    toast('error', 'Нет соединения с сервером');
+    return;
+  }
+  socket.emit('chat:react', { channelId, messageId, emoji }, (result) => {
+    if (!result.ok) toast('error', result.error ?? 'Не удалось изменить реакцию');
   });
+}
+
+export function toggleDmReaction(peerId: string, messageId: string, emoji: string): void {
+  const socket = getSocket();
+  if (!socket?.connected) {
+    toast('error', 'Нет соединения с сервером');
+    return;
+  }
+  socket.emit('dm:react', { peerId, messageId, emoji }, (result) => {
+    if (!result.ok) toast('error', result.error ?? 'Не удалось изменить реакцию');
+  });
+}
+
+export function loadActivity(onLoaded: (items: ActivityItem[]) => void): void {
+  const socket = getSocket();
+  if (!socket?.connected) {
+    onLoaded([]);
+    return;
+  }
+  socket.emit('activity:list', (result) => {
+    onLoaded(result.ok ? (result.items ?? []) : []);
+  });
+}
+
+export function loadThreads(onLoaded: (threads: ThreadSummary[]) => void): void {
+  const socket = getSocket();
+  if (!socket?.connected) {
+    onLoaded([]);
+    return;
+  }
+  socket.emit('threads:list', (result) => {
+    onLoaded(result.ok ? (result.threads ?? []) : []);
+  });
+}
+
+export function markThreadRead(messageId: string): void {
+  const socket = getSocket();
+  if (socket?.connected) socket.emit('thread:read', { messageId });
+}
+
+export function openThread(channelId: string, messageId: string): void {
+  selectChannel(channelId);
+  useApp.getState().setOpenThreadId(messageId);
+  markThreadRead(messageId);
+}
+
+export function markAllRead(): void {
+  const state = useApp.getState();
+  state.markAllRead();
+  const socket = getSocket();
+  if (!socket?.connected) return;
+  for (const conversation of state.dmConversations) {
+    socket.emit('dm:read', { userId: conversation.peer.id });
+  }
 }
 
 let settingsTimer: number | undefined;

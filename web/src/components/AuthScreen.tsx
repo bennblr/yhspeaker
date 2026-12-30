@@ -82,20 +82,20 @@ export function AuthScreen({ config }: { config: PublicServerConfig | null }) {
       </div>
 
       <div className="relative z-10 grid w-full max-w-4xl overflow-hidden rounded-3xl border border-line bg-panel/90 shadow-panel backdrop-blur md:grid-cols-[1.05fr_1fr]">
-        <div className="hidden flex-col justify-between gap-10 border-r border-line bg-gradient-to-br from-[#151a2b] via-panel2 to-[#10131c] p-8 md:flex">
+        <div className="hidden flex-col justify-between gap-10 border-r border-line bg-gradient-to-br from-panel2 via-panel2 to-panel p-8 md:flex">
           <div>
             <div className="mb-7 flex items-center gap-3">
               <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-accent to-accent2 shadow-glow">
                 <Radio className="h-6 w-6 text-white" />
               </div>
               <div>
-                <div className="text-lg font-bold tracking-wide text-white">{serverName}</div>
+                <div className="text-lg font-bold tracking-wide text-slate-100">{serverName}</div>
                 <div className="text-[11px] uppercase tracking-[0.2em] text-muted">
                   self-hosted voice
                 </div>
               </div>
             </div>
-            <h1 className="text-3xl font-bold leading-tight text-white">
+            <h1 className="text-3xl font-bold leading-tight text-slate-100">
               Своя голосовая
               <br />
               <span className="bg-gradient-to-r from-accent to-accent2 bg-clip-text text-transparent">
@@ -136,14 +136,14 @@ export function AuthScreen({ config }: { config: PublicServerConfig | null }) {
               <Radio className="h-5 w-5 text-white" />
             </div>
             <div>
-              <div className="font-bold text-white">{serverName}</div>
+              <div className="font-bold text-slate-100">{serverName}</div>
               <div className="text-[10px] uppercase tracking-widest text-muted">voice server</div>
             </div>
           </div>
 
           {guestLink ? (
             <div className="mb-6">
-              <div className="text-lg font-bold text-white">
+              <div className="text-lg font-bold text-slate-100">
                 {inviteRequired ? 'Вход по приглашению' : 'Гостевой вход'}
               </div>
               <p className="mt-1 text-xs leading-relaxed text-muted">

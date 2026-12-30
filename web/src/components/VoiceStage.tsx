@@ -105,7 +105,7 @@ function ParticipantTile({
           <span
             className={cn(
               'flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide',
-              whisperTargeted ? 'bg-accent/20 text-accent' : 'bg-white/10 text-slate-300',
+              whisperTargeted ? 'bg-accent/20 text-accent' : 'bg-panel3 text-slate-300',
             )}
             title={
               isSelf
@@ -182,7 +182,7 @@ function ParticipantTile({
             </span>
           )}
           {isSelf && (
-            <span className="rounded bg-white/10 px-1 py-0.5 text-[9px] font-medium text-slate-300">
+            <span className="rounded bg-panel3 px-1 py-0.5 text-[9px] font-medium text-slate-300">
               вы
             </span>
           )}
@@ -533,13 +533,13 @@ export function VoiceStage({
       )}
 
       {!connected ? (
-        <div className="relative flex min-h-[360px] flex-col items-center justify-center gap-5 overflow-hidden rounded-2xl border border-line bg-gradient-to-br from-[#121623] via-panel2 to-[#0e111a] px-6 py-10 text-center">
+        <div className="relative flex min-h-[360px] flex-col items-center justify-center gap-5 overflow-hidden rounded-2xl border border-line bg-gradient-to-br from-panel2 via-panel2 to-panel px-6 py-10 text-center">
           <div className="pointer-events-none absolute -top-24 left-1/2 h-64 w-64 -translate-x-1/2 rounded-full bg-accent/15 blur-[80px]" />
           <div className="relative flex h-20 w-20 items-center justify-center rounded-3xl border border-line bg-panel3 shadow-glow">
             <Volume2 className="h-9 w-9 text-accent" />
           </div>
           <div className="relative">
-            <h2 className="text-xl font-bold text-white">{channel.name}</h2>
+            <h2 className="text-xl font-bold text-slate-100">{channel.name}</h2>
             <p className="mt-1 text-sm text-muted">
               {channelUsers.length === 0
                 ? conference

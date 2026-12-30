@@ -215,7 +215,7 @@ export function ServerRail() {
                   'relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-xs font-bold uppercase transition',
                   active
                     ? 'bg-gradient-to-br from-accent to-accent2 text-white shadow-glow'
-                    : 'bg-panel2 text-slate-300 hover:bg-panel3 hover:text-white',
+                    : 'bg-panel2 text-slate-300 hover:bg-panel3 hover:text-slate-100',
                 )}
               >
                 <span
@@ -245,7 +245,7 @@ export function ServerRail() {
                   type="button"
                   onClick={openCreate}
                   title="Создать сервер"
-                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-dashed border-line text-muted transition hover:border-accent hover:text-white"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-dashed border-line text-muted transition hover:border-accent hover:text-slate-100"
                 >
                   <Plus className="h-4 w-4" />
                 </button>
@@ -254,7 +254,7 @@ export function ServerRail() {
                 type="button"
                 onClick={() => setJoinOpen(true)}
                 title="Присоединиться по ссылке"
-                className="flex h-10 w-10 items-center justify-center rounded-xl border border-solid border-line text-muted transition hover:border-accent hover:text-white"
+                className="flex h-10 w-10 items-center justify-center rounded-xl border border-solid border-line text-muted transition hover:border-accent hover:text-slate-100"
               >
                 <LogIn className="h-4 w-4" />
               </button>
@@ -266,7 +266,7 @@ export function ServerRail() {
             type="button"
             onClick={() => void copyInvite()}
             title={`Скопировать ссылку: https://${current.domain}`}
-            className="flex h-9 w-9 items-center justify-center rounded-lg bg-panel2 text-muted transition hover:text-white"
+            className="flex h-9 w-9 items-center justify-center rounded-lg bg-panel2 text-muted transition hover:text-slate-100"
           >
             {linkCopied ? <Check className="h-4 w-4 text-ok" /> : <Copy className="h-4 w-4" />}
           </button>
@@ -275,7 +275,7 @@ export function ServerRail() {
             type="button"
             onClick={() => void copyInvite()}
             title={`Скопировать код приглашения: ${current.inviteCode}`}
-            className="flex h-9 w-9 items-center justify-center rounded-lg bg-panel2 text-muted transition hover:text-white"
+            className="flex h-9 w-9 items-center justify-center rounded-lg bg-panel2 text-muted transition hover:text-slate-100"
           >
             {copied ? <Check className="h-4 w-4 text-ok" /> : <Copy className="h-4 w-4" />}
           </button>

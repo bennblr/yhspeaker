@@ -77,7 +77,7 @@ export function DesktopTitleBar({ serverName }: { serverName: string }) {
   };
 
   return (
-    <header className="app-drag flex h-9 shrink-0 select-none items-center gap-2 border-b border-line bg-[#090b10] pl-3">
+    <header className="app-drag flex h-9 shrink-0 select-none items-center gap-2 border-b border-line bg-bg pl-3">
       <div className="flex min-w-0 items-center gap-2">
         <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-accent to-accent2">
           <Radio className="h-3 w-3 text-white" />

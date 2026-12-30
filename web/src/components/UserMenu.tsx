@@ -129,7 +129,7 @@ export function UserMenu({
         aria-label="Закрыть меню"
       />
       <div
-        className="fixed z-[70] animate-rise overflow-y-auto rounded-xl border border-line bg-[#0b0e15] p-1.5 text-left shadow-panel"
+        className="fixed z-[70] animate-rise overflow-y-auto rounded-xl border border-line bg-panel p-1.5 text-left shadow-panel"
         style={{ left, top, width, maxHeight }}
       >
         <div className="flex items-start gap-2 px-2.5 py-2">

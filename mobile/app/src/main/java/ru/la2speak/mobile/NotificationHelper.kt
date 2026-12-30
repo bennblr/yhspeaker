@@ -13,7 +13,9 @@ object NotificationHelper {
     const val CHANNEL_VOICE = "voice"
     const val CHANNEL_DM = "dm"
     const val CHANNEL_MESSAGES = "messages"
+    const val CHANNEL_SERVICE = "notify_service"
     const val VOICE_NOTIFICATION_ID = 4101
+    const val NOTIFY_SERVICE_NOTIFICATION_ID = 4201
 
     private fun pendingFlags(): Int =
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -47,7 +49,38 @@ object NotificationHelper {
             enableVibration(true)
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
-        manager.createNotificationChannels(listOf(voice, dm, messages))
+        val service = NotificationChannel(
+            CHANNEL_SERVICE,
+            "Фоновые уведомления",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Постоянное уведомление о приёме сообщений в фоне"
+            setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
+            lockscreenVisibility = Notification.VISIBILITY_SECRET
+        }
+        manager.createNotificationChannels(listOf(voice, dm, messages, service))
+    }
+
+    fun notifyServiceNotification(context: Context): Notification {
+        val open = Intent(context, WebAppActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val contentIntent = PendingIntent.getActivity(context, 3, open, pendingFlags())
+        return NotificationCompat.Builder(context, CHANNEL_SERVICE)
+            .setSmallIcon(R.drawable.ic_stat_la2speak)
+            .setContentTitle("LA2Speak")
+            .setContentText("Уведомления о новых сообщениях включены")
+            .setContentIntent(contentIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .build()
     }
 
     // Уведомление foreground-службы видно и на заблокированном экране: по нему

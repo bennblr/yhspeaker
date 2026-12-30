@@ -52,7 +52,7 @@ export function StatusAvatarBadge({ status }: { status?: UserStatus | null }) {
   const label = active.text ? statusLabel(active) : 'Статус';
   return (
     <span
-      className="pointer-events-none absolute -left-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full border border-[#0d1017] bg-panel2 px-0.5 text-[10px] leading-none shadow"
+      className="pointer-events-none absolute -left-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full border border-panel bg-panel2 px-0.5 text-[10px] leading-none shadow"
       title={label}
     >
       {emoji}

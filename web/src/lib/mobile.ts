@@ -39,6 +39,12 @@ export interface MobileNotifyPayload {
   serverId?: string;
 }
 
+export interface MobileNotifyAuth {
+  token: string | null;
+  serverUrl?: string;
+  fcm?: boolean;
+}
+
 export interface MobileBridge {
   isMobile: true;
   platform: string;
@@ -48,6 +54,8 @@ export interface MobileBridge {
   requestNotifications: () => void;
   requestBatteryOptimization: () => void;
   requestPushToken: () => void;
+  /** Передаёт родной оболочке авторизацию для фонового потока уведомлений. */
+  setNotifyAuth: (auth: MobileNotifyAuth) => void;
   notify: (payload: MobileNotifyPayload) => void;
   openExternal: (url: string) => void;
   onEvent: (listener: (event: MobileEvent) => void) => () => void;
@@ -101,6 +109,15 @@ export const mobile: MobileBridge | null =
         requestNotifications: () => send({ type: 'request-notifications' }),
         requestBatteryOptimization: () => send({ type: 'request-battery-optimization' }),
         requestPushToken: () => send({ type: 'request-push-token' }),
+        setNotifyAuth: (auth) => {
+          const command: Record<string, unknown> = {
+            type: 'notify-auth',
+            token: auth.token ?? '',
+          };
+          if (auth.serverUrl) command.serverUrl = auth.serverUrl;
+          if (typeof auth.fcm === 'boolean') command.fcm = auth.fcm;
+          send(command);
+        },
         notify: (payload) => send({ type: 'notify', ...payload }),
         openExternal: (url) => send({ type: 'open-url', url }),
         onEvent: (listener) => {
@@ -159,6 +176,30 @@ export async function syncFcmToken(
   }
 }
 
+// Android получает уведомления даже в закрытом приложении через защищённый
+// поток событий сервера; FCM используется, только если он настроен и на
+// сервере, и в самой сборке приложения. На iOS остаётся APNs.
+export async function setupMobileNotifications(apiToken: string): Promise<void> {
+  if (!mobile) return;
+  if (mobile.platform !== 'android') {
+    await syncStoredFcmToken(apiToken);
+    return;
+  }
+  let serverFcm = false;
+  try {
+    const info = await api.pushKey(apiToken);
+    serverFcm = Boolean(info.fcm);
+  } catch {
+    /* нет сети или старый сервер — попробуем поток уведомлений */
+  }
+  mobile.setNotifyAuth({
+    token: apiToken,
+    serverUrl: typeof window !== 'undefined' ? window.location.origin : undefined,
+    fcm: serverFcm,
+  });
+  if (serverFcm) await syncStoredFcmToken(apiToken);
+}
+
 export async function syncStoredFcmToken(apiToken: string): Promise<void> {
   if (!mobile) return;
   const stored = storedFcmToken();
@@ -171,6 +212,7 @@ export async function syncStoredFcmToken(apiToken: string): Promise<void> {
 
 // Выход из аккаунта не должен оставлять уведомления прежнего пользователя.
 export function forgetFcmOnLogout(apiToken: string | null): void {
+  if (mobile?.platform === 'android') mobile.setNotifyAuth({ token: null });
   const token = storedFcmToken();
   const platform = storedPushPlatform() ?? currentPlatform();
   try {

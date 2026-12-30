@@ -13,6 +13,16 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="LA2Speak" />
     <title>LA2Speak — голосовой сервер</title>
+    <script>
+      try {
+        var theme = localStorage.getItem('la2speak.theme') === 'light' ? 'light' : 'dark';
+        document.documentElement.classList.add(theme);
+        document.documentElement.dataset.theme = theme;
+        if (theme === 'light') {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f4f6fb');
+        }
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

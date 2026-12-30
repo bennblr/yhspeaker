@@ -5,12 +5,15 @@ import { Avatar } from './Avatar';
 import { ChatText } from './ChatText';
 import { LabelBadge } from './LabelBadge';
 import { StatusEmoji, StatusText } from './StatusBadge';
+import { TopBarActions } from './TopBarActions';
+import { MessageReactions, ReactionButton } from './Reactions';
 import { useApp } from '../lib/store';
 import {
   closeDirectChat,
   closeDmScreen,
   loadDmHistory,
   sendDirectMessage,
+  toggleDmReaction,
 } from '../lib/actions';
 import { loadDraft, saveDraft, clearDraft } from '../lib/drafts';
 import { cn, formatDate, formatTime } from '../lib/utils';
@@ -26,7 +29,15 @@ function draftKey(peerId: string): string {
   return `la2speak.draft.dm.${peerId}`;
 }
 
-export function DirectChat({ peer }: { peer: DmParticipant }) {
+export function DirectChat({
+  peer,
+  onOpenSettings,
+  onOpenAdmin,
+}: {
+  peer: DmParticipant;
+  onOpenSettings: () => void;
+  onOpenAdmin: () => void;
+}) {
   const messages = useApp((state) => state.dmMessages[peer.id] ?? EMPTY_MESSAGES);
   const me = useApp((state) => state.me);
   const livePeer = useApp((state) => state.users.find((user) => user.id === peer.id));
@@ -53,6 +64,15 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
   }, [messages.length]);
 
   useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ key?: string }>).detail;
+      if (detail?.key === draftKey(peer.id)) setText('');
+    };
+    window.addEventListener('la2speak:draft-cleared', handler);
+    return () => window.removeEventListener('la2speak:draft-cleared', handler);
+  }, [peer.id]);
+
+  useEffect(() => {
     const input = inputRef.current;
     if (!input) return;
     input.style.height = '0px';
@@ -70,7 +90,7 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
   }
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[#0b0e14]">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-bg">
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line bg-panel/40 px-3 sm:px-4">
         <button
           type="button"
@@ -97,13 +117,16 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
             <p className="truncate text-[11px] text-muted">Личные сообщения</p>
           )}
         </div>
-        <button
-          type="button"
-          className="btn-ghost hidden h-8 px-3 text-xs md:flex"
-          onClick={closeDmScreen}
-        >
-          К каналу
-        </button>
+        <div className="hidden shrink-0 items-center gap-2 md:flex">
+          <button
+            type="button"
+            className="btn-ghost h-8 px-3 text-xs"
+            onClick={closeDmScreen}
+          >
+            К каналу
+          </button>
+          <TopBarActions onOpenSettings={onOpenSettings} onOpenAdmin={onOpenAdmin} />
+        </div>
       </header>
 
       <div
@@ -146,14 +169,14 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
                 <div key={message.id} data-dm-message-id={message.id}>
                   {newDay && (
                     <div className="my-4 flex justify-center">
-                      <span className="rounded-full bg-black/30 px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                      <span className="rounded-full border border-line bg-panel2 px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
                         {formatDate(message.ts)}
                       </span>
                     </div>
                   )}
                   <div
                     className={cn(
-                      'flex items-end gap-2',
+                      'group/msg flex items-end gap-2',
                       own ? 'justify-end' : 'justify-start',
                       grouped ? 'mt-0.5' : newDay ? 'mt-1' : 'mt-2.5',
                     )}
@@ -179,6 +202,12 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
                         !own && lastInGroup ? 'rounded-bl-md' : '',
                       )}
                     >
+                      <div className="absolute -top-3 right-0 z-10 opacity-0 transition group-hover/msg:opacity-100">
+                        <ReactionButton
+                          className="rounded-md border border-line bg-panel2 shadow-panel"
+                          onToggle={(emoji) => toggleDmReaction(peer.id, message.id, emoji)}
+                        />
+                      </div>
                       {!own && !grouped && (
                         <div className="mb-0.5 flex flex-wrap items-center gap-1.5">
                           <span
@@ -214,6 +243,12 @@ export function DirectChat({ peer }: { peer: DmParticipant }) {
                           {formatTime(message.ts)}
                         </span>
                       </div>
+                      <MessageReactions
+                        reactions={message.reactions}
+                        meId={me?.id}
+                        onToggle={(emoji) => toggleDmReaction(peer.id, message.id, emoji)}
+                        className="mt-1"
+                      />
                     </div>
                   </div>
                 </div>

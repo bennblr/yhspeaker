@@ -1,45 +1,91 @@
-import { createContext, useContext, useMemo, useState, type DragEvent } from 'react';
 import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type DragEvent,
+  type ReactNode,
+  type TouchEvent,
+} from 'react';
+import {
+  AtSign,
+  BellOff,
   Briefcase,
+  CheckCheck,
   ChevronRight,
+  ChevronsUp,
+  CircleDot,
+  FileText,
+  FolderPlus,
   GripVertical,
   Hash,
   HeadphoneOff,
   Headphones,
+  LayoutList,
   Lock,
   MessageCircle,
+  MessageSquare,
   MicOff,
   MonitorUp,
+  PanelLeftClose,
+  Pencil,
   Plus,
   Radio,
+  Search,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
-  AtSign,
-  Search,
+  Star,
+  Trash2,
   Users,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
-import { activeStatus, hasPermission, type Channel, type OnlineUser } from '@tsds/shared';
+import {
+  activeStatus,
+  hasPermission,
+  type Channel,
+  type DmParticipant,
+  type OnlineUser,
+} from '@tsds/shared';
 import { Avatar } from './Avatar';
 import { LabelBadge } from './LabelBadge';
 import { StatusEmoji } from './StatusBadge';
 import { OnlineModal } from './OnlineModal';
-import { UserBar } from './UserBar';
+import { SidebarVoiceBar } from './SidebarVoiceBar';
 import { UserMenu } from './UserMenu';
+import { ChannelContextMenu } from './ChannelContextMenu';
+import { ChannelSettingsModal } from './ChannelSettingsModal';
 import { useApp } from '../lib/store';
 import { cn, serverLabel } from '../lib/utils';
 import {
   canDragUser,
   joinVoice,
+  markAllRead,
   moveUserToChannel,
+  openDirectChat,
   openDmScreen,
   selectChannel,
+  toast,
 } from '../lib/actions';
 import { primaryRole, roleLabel } from '../lib/roles';
 import { statusLabel } from '../lib/status';
-import { SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, clampSidebarWidth } from '../lib/sidebarPrefs';
+import {
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  clampSidebarWidth,
+} from '../lib/sidebarPrefs';
+import {
+  getDraftsSnapshot,
+  removeDraft,
+  subscribeDrafts,
+  type DraftEntry,
+} from '../lib/drafts';
 
 interface DragState {
   user: OnlineUser | null;
@@ -297,7 +343,11 @@ function ChannelRow({
   connected,
   active,
   channelDrag,
+  rowDrag,
+  favorite,
+  muted,
   onClick,
+  onOpenSettings,
   workChat = false,
 }: {
   channel: Channel;
@@ -309,26 +359,121 @@ function ChannelRow({
   connected: boolean;
   active: boolean;
   channelDrag: ChannelDragState;
+  rowDrag?: ChannelDragState;
+  favorite: boolean;
+  muted: boolean;
   onClick: () => void;
+  onOpenSettings: (channel: Channel) => void;
   workChat?: boolean;
 }) {
   const Icon = channel.private ? Lock : channel.type === 'voice' ? Volume2 : Hash;
   const conferenceChat = workChat && channel.type === 'text';
   const drag = useContext(DragContext);
+  const toggleFavoriteChannel = useApp((state) => state.toggleFavoriteChannel);
+  const toggleMuteChannel = useApp((state) => state.toggleMuteChannel);
+  const activeDrag = rowDrag ?? channelDrag;
   const acceptsDrop = Boolean(
     drag?.user && channel.type === 'voice' && drag.user.channelId !== channel.id,
   );
   const dropActive = acceptsDrop && drag?.overChannelId === channel.id;
-  const dragging = channelDrag.activeId === channel.id;
-  const dropBefore = channelDrag.overId === channel.id && !channelDrag.after;
-  const dropAfter = channelDrag.overId === channel.id && channelDrag.after;
+  const dragging = activeDrag.activeId === channel.id;
+  const dropBefore = activeDrag.overId === channel.id && !activeDrag.after;
+  const dropAfter = activeDrag.overId === channel.id && activeDrag.after;
+
+  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const touchStart = useRef<{ x: number; y: number } | null>(null);
+  const longPressTimer = useRef<number | null>(null);
+  const suppressClick = useRef(false);
+  const suppressTimer = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (longPressTimer.current) window.clearTimeout(longPressTimer.current);
+      if (suppressTimer.current) window.clearTimeout(suppressTimer.current);
+    },
+    [],
+  );
+
+  function suppressNextClick(): void {
+    suppressClick.current = true;
+    if (suppressTimer.current) window.clearTimeout(suppressTimer.current);
+    suppressTimer.current = window.setTimeout(() => {
+      suppressClick.current = false;
+    }, 450);
+  }
+
+  function clearLongPress(): void {
+    if (longPressTimer.current) {
+      window.clearTimeout(longPressTimer.current);
+      longPressTimer.current = null;
+    }
+  }
+
+  function handleTouchStart(event: TouchEvent<HTMLDivElement>): void {
+    const touch = event.touches[0];
+    if (!touch) return;
+    touchStart.current = { x: touch.clientX, y: touch.clientY };
+    suppressClick.current = false;
+    clearLongPress();
+    longPressTimer.current = window.setTimeout(() => {
+      longPressTimer.current = null;
+      suppressNextClick();
+      setMenuPos({ x: touch.clientX, y: touch.clientY });
+    }, 520);
+  }
+
+  function handleTouchMove(event: TouchEvent<HTMLDivElement>): void {
+    const touch = event.touches[0];
+    const start = touchStart.current;
+    if (!touch || !start) return;
+    if (Math.abs(touch.clientX - start.x) > 12 || Math.abs(touch.clientY - start.y) > 12) {
+      clearLongPress();
+    }
+  }
+
+  function handleTouchEnd(event: TouchEvent<HTMLDivElement>): void {
+    clearLongPress();
+    const start = touchStart.current;
+    touchStart.current = null;
+    const touch = event.changedTouches[0];
+    if (!start || !touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      suppressNextClick();
+      if (dx < 0) {
+        toggleFavoriteChannel(channel.id);
+        toast(
+          'info',
+          favorite ? 'Канал убран из избранного' : 'Канал добавлен в избранное',
+        );
+      } else {
+        toggleMuteChannel(channel.id);
+        toast(
+          'info',
+          muted ? 'Уведомления канала включены' : 'Уведомления канала отключены',
+        );
+      }
+    }
+  }
 
   return (
     <div
-      className={cn(dragging && 'opacity-40')}
+      className={cn(dragging && 'opacity-40', muted && 'opacity-55')}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        setMenuPos({ x: event.clientX, y: event.clientY });
+      }}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={() => {
+        clearLongPress();
+        touchStart.current = null;
+      }}
       onDragOver={(event) => {
-        if (channelDrag.activeId) {
-          channelDrag.over(event, channel);
+        if (activeDrag.activeId) {
+          activeDrag.over(event, channel);
           return;
         }
         if (!acceptsDrop) return;
@@ -337,11 +482,14 @@ function ChannelRow({
         drag?.setOver(channel.id);
       }}
       onDragLeave={(event) => {
-        if (channelDrag.activeId) channelDrag.leave(event);
+        if (activeDrag.activeId) activeDrag.leave(event);
         else if (acceptsDrop) drag?.setOver(null);
       }}
       onDrop={(event) => {
-        if (channelDrag.activeId && channelDrag.drop(event, channel)) return;
+        if (activeDrag.activeId && activeDrag.drop(event, channel)) {
+          event.stopPropagation();
+          return;
+        }
         if (!acceptsDrop) return;
         event.preventDefault();
         drag?.setOver(null);
@@ -356,16 +504,24 @@ function ChannelRow({
         <button
           type="button"
           draggable
-          onDragStart={(event) => channelDrag.start(event, channel)}
-          onDragEnd={channelDrag.end}
-          onClick={onClick}
+          onDragStart={(event) => activeDrag.start(event, channel)}
+          onDragEnd={activeDrag.end}
+          onClick={() => {
+            if (suppressClick.current) {
+              suppressClick.current = false;
+              return;
+            }
+            onClick();
+          }}
           title={
-            channel.private
-              ? 'Закрытый канал · перетащите, чтобы изменить порядок'
-              : 'Перетащите, чтобы изменить порядок'
+            muted
+              ? 'Уведомления отключены · ПКМ — меню канала'
+              : channel.private
+                ? 'Закрытый канал · перетащите, чтобы изменить порядок · ПКМ — меню'
+                : 'Перетащите, чтобы изменить порядок · ПКМ — меню канала'
           }
           className={cn(
-            'sidebar-item group',
+            'sidebar-item group group/item pr-6',
             active && 'sidebar-item-active',
             (channel.type === 'voice' || conferenceChat) && connected && 'text-slate-100',
             dropActive && 'bg-accent/15 ring-1 ring-inset ring-accent/60',
@@ -382,6 +538,16 @@ function ChannelRow({
             )}
           />
           <span className="min-w-0 flex-1 truncate">{channel.name}</span>
+          {favorite && (
+            <span title="В избранном" className="shrink-0">
+              <Star className="h-3 w-3 fill-current text-amber-300" />
+            </span>
+          )}
+          {muted && (
+            <span title="Уведомления отключены" className="shrink-0 text-muted">
+              <BellOff className="h-3 w-3" />
+            </span>
+          )}
           {channel.passwordProtected && (
             <span className="shrink-0 text-muted" title="Канал защищён паролем">
               <Lock className="h-3 w-3" />
@@ -415,7 +581,7 @@ function ChannelRow({
               {messageCount > 999 ? '999+' : messageCount}
             </span>
           )}
-          {mentions > 0 && (
+          {!muted && mentions > 0 && (
             <span
               className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300"
               title={`Упоминаний: ${mentions}`}
@@ -423,7 +589,7 @@ function ChannelRow({
               @{mentions > 9 ? '9+' : mentions}
             </span>
           )}
-          {channel.type === 'text' && unread > 0 && (
+          {!muted && channel.type === 'text' && unread > 0 && (
             <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-bold text-white">
               {unread > 99 ? '99+' : unread}
             </span>
@@ -433,6 +599,19 @@ function ChannelRow({
               войти
             </span>
           )}
+        </button>
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            const rect = event.currentTarget.getBoundingClientRect();
+            setMenuPos({ x: rect.right - 220, y: rect.bottom + 4 });
+          }}
+          className="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted opacity-0 transition hover:bg-panel2 hover:text-slate-100 group-hover/item:opacity-100 focus-visible:opacity-100 max-md:opacity-60"
+          title="Действия с каналом"
+          aria-label={`Действия с каналом ${channel.name}`}
+        >
+          <span className="text-base leading-none">⋯</span>
         </button>
         {dropAfter && (
           <span className="pointer-events-none absolute inset-x-1 bottom-0 z-10 h-0.5 rounded-full bg-accent" />
@@ -454,25 +633,40 @@ function ChannelRow({
           </div>
         </>
       )}
+      {menuPos && (
+        <ChannelContextMenu
+          channel={channel}
+          x={menuPos.x}
+          y={menuPos.y}
+          onClose={() => setMenuPos(null)}
+          onOpenSettings={() => onOpenSettings(channel)}
+        />
+      )}
     </div>
   );
 }
 
 function SectionTitle({
   children,
+  badge,
   collapsed,
   onToggle,
   onAdd,
   addTitle = 'Создать канал',
+  onRename,
+  onDelete,
 }: {
-  children: string;
+  children: ReactNode;
+  badge?: string | number;
   collapsed: boolean;
   onToggle: () => void;
   onAdd?: () => void;
   addTitle?: string;
+  onRename?: () => void;
+  onDelete?: () => void;
 }) {
   return (
-    <div className="flex items-center justify-between px-2 pb-1 pt-3">
+    <div className="sidebar-section-title flex items-center justify-between px-2 pb-1 pt-3">
       <button
         type="button"
         onClick={onToggle}
@@ -489,32 +683,68 @@ function SectionTitle({
         <span className="truncate text-[10px] font-bold uppercase tracking-[0.16em] text-muted/80 transition group-hover/section:text-slate-200">
           {children}
         </span>
+        {badge !== undefined && badge !== '' && badge !== 0 && (
+          <span className="shrink-0 rounded-full bg-panel3 px-1.5 py-0.5 text-[9px] font-semibold leading-none text-muted">
+            {badge}
+          </span>
+        )}
       </button>
-      {onAdd && (
-        <button
-          type="button"
-          onClick={onAdd}
-          className="rounded p-1 text-muted transition hover:bg-panel3 hover:text-slate-100"
-          title={addTitle}
-        >
-          <Plus className="h-3.5 w-3.5" />
-        </button>
-      )}
+      <div className="flex shrink-0 items-center gap-0.5">
+        {onRename && (
+          <button
+            type="button"
+            onClick={onRename}
+            className="rounded p-1 text-muted transition hover:bg-panel3 hover:text-slate-100"
+            title="Переименовать раздел"
+          >
+            <Pencil className="h-3 w-3" />
+          </button>
+        )}
+        {onDelete && (
+          <button
+            type="button"
+            onClick={onDelete}
+            className="rounded p-1 text-muted transition hover:bg-danger/15 hover:text-danger"
+            title="Удалить раздел"
+          >
+            <Trash2 className="h-3 w-3" />
+          </button>
+        )}
+        {onAdd && (
+          <button
+            type="button"
+            onClick={onAdd}
+            className="rounded p-1 text-muted transition hover:bg-panel3 hover:text-slate-100"
+            title={addTitle}
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
     </div>
   );
 }
 
+function sameFilterIcon(filter: string): typeof AtSign {
+  if (filter === 'unread') return CircleDot;
+  if (filter === 'favorites') return Star;
+  if (filter === 'mentions') return AtSign;
+  return LayoutList;
+}
+
 export function Sidebar({
-  onOpenSettings,
   onOpenAdmin,
   onOpenSearch,
   onOpenMentions,
+  onOpenDiscussions,
+  onHideSidebar,
   onNavigate,
 }: {
-  onOpenSettings: () => void;
   onOpenAdmin: () => void;
   onOpenSearch: () => void;
   onOpenMentions: () => void;
+  onOpenDiscussions: () => void;
+  onHideSidebar?: () => void;
   onNavigate?: () => void;
 }) {
   const me = useApp((state) => state.me);
@@ -533,13 +763,32 @@ export function Sidebar({
   const sidebarCollapsed = useApp((state) => state.sidebarCollapsed);
   const channelOrder = useApp((state) => state.channelOrder);
   const dmOpen = useApp((state) => state.dmOpen);
+  const dmPeer = useApp((state) => state.dmPeer);
+  const dmConversations = useApp((state) => state.dmConversations);
   const dmUnread = useApp((state) => state.dmUnread);
   const dmUnreadTotal = Object.values(dmUnread).reduce((sum, value) => sum + value, 0);
   const speaking = useApp((state) => state.speaking);
   const voiceChannelId = useApp((state) => state.voice.channelId);
   const connection = useApp((state) => state.connection);
+  const sidebarDensity = useApp((state) => state.sidebarDensity);
+  const sidebarFilter = useApp((state) => state.sidebarFilter);
+  const favoriteChannels = useApp((state) => state.favoriteChannels);
+  const favoriteDms = useApp((state) => state.favoriteDms);
+  const mutedChannels = useApp((state) => state.mutedChannels);
+  const customSections = useApp((state) => state.customSections);
   const toggleSidebarSection = useApp((state) => state.toggleSidebarSection);
+  const collapseAllSections = useApp((state) => state.collapseAllSections);
+  const setSidebarFilter = useApp((state) => state.setSidebarFilter);
   const moveChannel = useApp((state) => state.moveChannel);
+  const assignChannelToSection = useApp((state) => state.assignChannelToSection);
+  const toggleFavoriteChannel = useApp((state) => state.toggleFavoriteChannel);
+  const toggleFavoriteDm = useApp((state) => state.toggleFavoriteDm);
+  const reorderFavorite = useApp((state) => state.reorderFavorite);
+  const createSection = useApp((state) => state.createSection);
+  const renameSection = useApp((state) => state.renameSection);
+  const deleteSection = useApp((state) => state.deleteSection);
+
+  const drafts = useSyncExternalStore(subscribeDrafts, getDraftsSnapshot);
 
   const speakingSet = new Set(speaking);
   const orderedChannels = useMemo(() => {
@@ -554,19 +803,64 @@ export function Sidebar({
     });
   }, [channels, channelOrder]);
   const isWorkServer = serverKind === 'work';
-  const voiceChannels = orderedChannels.filter((channel) => channel.type === 'voice');
-  const textChannels = orderedChannels.filter((channel) => channel.type === 'text');
   const canManageChannels = hasPermission(me, roles, 'channels');
 
   const [dragUser, setDragUser] = useState<OnlineUser | null>(null);
   const [overChannelId, setOverChannelId] = useState<string | null>(null);
   const [onlineOpen, setOnlineOpen] = useState(false);
+  const [settingsChannel, setSettingsChannel] = useState<Channel | null>(null);
   const [dragChannel, setDragChannel] = useState<{ id: string; type: Channel['type'] } | null>(
     null,
   );
   const [channelDrop, setChannelDrop] = useState<{ id: string; after: boolean } | null>(null);
+  const [favDrag, setFavDrag] = useState<{ kind: 'channel' | 'dm'; id: string } | null>(null);
+  const [favOver, setFavOver] = useState<{
+    kind: 'channel' | 'dm';
+    id: string;
+    after: boolean;
+  } | null>(null);
   const [resizeWidth, setResizeWidth] = useState<number | null>(null);
-  const mentionsTotal = Object.values(mentionUnread).reduce((sum, value) => sum + value, 0);
+
+  const peerMap = useMemo(() => {
+    const map = new Map<string, DmParticipant>();
+    for (const conversation of dmConversations) map.set(conversation.peer.id, conversation.peer);
+    for (const user of users) {
+      if (!map.has(user.id)) {
+        map.set(user.id, {
+          id: user.id,
+          displayName: user.displayName,
+          label: user.label,
+          status: user.status,
+          role: user.role,
+        });
+      }
+    }
+    return map;
+  }, [dmConversations, users]);
+
+  function sectionOf(channelId: string): string | null {
+    return customSections.find((section) => section.channelIds.includes(channelId))?.id ?? null;
+  }
+
+  const unreadChannels = orderedChannels.filter(
+    (channel) =>
+      channel.type === 'text' &&
+      !mutedChannels.includes(channel.id) &&
+      (unread[channel.id] ?? 0) > 0,
+  );
+  const unreadTotalFiltered = unreadChannels.reduce(
+    (sum, channel) => sum + (unread[channel.id] ?? 0),
+    0,
+  );
+  const mentionsTotal = Object.entries(mentionUnread).reduce(
+    (sum, [channelId, value]) => (mutedChannels.includes(channelId) ? sum : sum + value),
+    0,
+  );
+  const hasAnyUnread =
+    Object.values(unread).some((value) => value > 0) ||
+    Object.values(mentionUnread).some((value) => value > 0) ||
+    dmUnreadTotal > 0;
+
   const currentWidth = resizeWidth ?? sidebarWidth;
   const dragState = useMemo<DragState>(
     () => ({
@@ -596,13 +890,22 @@ export function Sidebar({
         event.dataTransfer.setData(CHANNEL_DRAG_TYPE, channel.id);
         setDragChannel({ id: channel.id, type: channel.type });
         setChannelDrop(null);
+        setFavDrag(null);
+        setFavOver(null);
       },
       end: () => {
         setDragChannel(null);
         setChannelDrop(null);
       },
       over: (event, channel) => {
-        if (!dragChannel || dragChannel.id === channel.id || dragChannel.type !== channel.type) {
+        if (!dragChannel || dragChannel.id === channel.id) return;
+        const sourceSection = sectionOf(dragChannel.id);
+        const targetSection = sectionOf(channel.id);
+        if (
+          sourceSection === null &&
+          targetSection === null &&
+          dragChannel.type !== channel.type
+        ) {
           return;
         }
         event.preventDefault();
@@ -619,7 +922,14 @@ export function Sidebar({
         setChannelDrop(null);
       },
       drop: (event, channel) => {
-        if (!dragChannel || dragChannel.id === channel.id || dragChannel.type !== channel.type) {
+        if (!dragChannel || dragChannel.id === channel.id) return false;
+        const sourceSection = sectionOf(dragChannel.id);
+        const targetSection = sectionOf(channel.id);
+        if (
+          sourceSection === null &&
+          targetSection === null &&
+          dragChannel.type !== channel.type
+        ) {
           return false;
         }
         event.preventDefault();
@@ -631,7 +941,54 @@ export function Sidebar({
         return true;
       },
     }),
-    [dragChannel, channelDrop, moveChannel],
+    [dragChannel, channelDrop, moveChannel, customSections],
+  );
+  const favoriteChannelDrag = useMemo<ChannelDragState>(
+    () => ({
+      activeId: favDrag?.kind === 'channel' ? favDrag.id : null,
+      overId: favOver?.kind === 'channel' ? favOver.id : null,
+      after: favOver?.kind === 'channel' ? favOver.after : false,
+      start: (event, channel) => {
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData(CHANNEL_DRAG_TYPE, channel.id);
+        setFavDrag({ kind: 'channel', id: channel.id });
+        setFavOver(null);
+      },
+      end: () => {
+        setFavDrag(null);
+        setFavOver(null);
+      },
+      over: (event, channel) => {
+        if (favDrag?.kind !== 'channel' || favDrag.id === channel.id) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.dataTransfer.dropEffect = 'move';
+        const rect = event.currentTarget.getBoundingClientRect();
+        const after = event.clientY > rect.top + rect.height / 2;
+        setFavOver((prev) =>
+          prev?.kind === 'channel' && prev.id === channel.id && prev.after === after
+            ? prev
+            : { kind: 'channel', id: channel.id, after },
+        );
+      },
+      leave: (event) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && event.currentTarget.contains(next)) return;
+        setFavOver((prev) => (prev?.kind === 'channel' ? null : prev));
+      },
+      drop: (event, channel) => {
+        if (favDrag?.kind !== 'channel' || favDrag.id === channel.id) return false;
+        event.preventDefault();
+        event.stopPropagation();
+        const rect = event.currentTarget.getBoundingClientRect();
+        const after = event.clientY > rect.top + rect.height / 2;
+        reorderFavorite('channel', favDrag.id, channel.id, after);
+        setFavDrag(null);
+        setFavOver(null);
+        return true;
+      },
+    }),
+    [favDrag, favOver, reorderFavorite],
   );
 
   function startResize(event: React.PointerEvent<HTMLDivElement>): void {
@@ -676,10 +1033,192 @@ export function Sidebar({
     onNavigate?.();
   }
 
+  function matchesFilter(channel: Channel): boolean {
+    if (sidebarFilter === 'all') return true;
+    if (sidebarFilter === 'favorites') return favoriteChannels.includes(channel.id);
+    if (sidebarFilter === 'unread') {
+      return !mutedChannels.includes(channel.id) && (unread[channel.id] ?? 0) > 0;
+    }
+    if (sidebarFilter === 'mentions') {
+      return !mutedChannels.includes(channel.id) && (mentionUnread[channel.id] ?? 0) > 0;
+    }
+    return true;
+  }
+
+  function renderChannelRow(channel: Channel, favoriteRow = false): ReactNode {
+    const inChannel = users.filter((user) => user.channelId === channel.id);
+    const conference = isWorkServer && channel.type === 'text' ? inChannel : [];
+    return (
+      <ChannelRow
+        key={channel.id}
+        channel={channel}
+        users={conference}
+        speaking={speakingSet}
+        unread={channel.type === 'text' ? (unread[channel.id] ?? 0) : 0}
+        mentions={channel.type === 'text' ? (mentionUnread[channel.id] ?? 0) : 0}
+        messageCount={messageCounts[channel.id] ?? 0}
+        connected={
+          isWorkServer ? voiceChannelId === channel.id : voiceChannelId === channel.id
+        }
+        active={!dmOpen && activeChannelId === channel.id}
+        channelDrag={channelDrag}
+        rowDrag={favoriteRow ? favoriteChannelDrag : undefined}
+        favorite={favoriteChannels.includes(channel.id)}
+        muted={mutedChannels.includes(channel.id)}
+        onOpenSettings={(item) => setSettingsChannel(item)}
+        onClick={() => handleChannel(channel)}
+        workChat={isWorkServer}
+      />
+    );
+  }
+
+  const favoriteChannelItems = favoriteChannels
+    .map((id) => channels.find((channel) => channel.id === id))
+    .filter((channel): channel is Channel => Boolean(channel));
+  const favoriteDmItems = favoriteDms
+    .map((id) => peerMap.get(id))
+    .filter((peer): peer is DmParticipant => Boolean(peer));
+
+  const defaultVoice = orderedChannels.filter(
+    (channel) => channel.type === 'voice' && sectionOf(channel.id) === null,
+  );
+  const defaultText = orderedChannels.filter(
+    (channel) => channel.type === 'text' && sectionOf(channel.id) === null,
+  );
+  const customSectionItems = customSections.map((section) => ({
+    section,
+    channels: section.channelIds
+      .map((id) => channels.find((channel) => channel.id === id))
+      .filter((channel): channel is Channel => Boolean(channel)),
+  }));
+
+  const filteredVoice = defaultVoice.filter(matchesFilter);
+  const filteredText = defaultText.filter(matchesFilter);
+  const showFavorites =
+    sidebarFilter === 'favorites' ||
+    (sidebarFilter === 'all' && (favoriteChannelItems.length > 0 || favoriteDmItems.length > 0));
+  const showDrafts = sidebarFilter === 'all' && drafts.length > 0;
+  const isFiltered = sidebarFilter !== 'all';
+
+  function handleFavoritesDrop(event: DragEvent<HTMLDivElement>): void {
+    if (event.defaultPrevented) return;
+    if (!dragChannel) return;
+    event.preventDefault();
+    if (!favoriteChannels.includes(dragChannel.id)) {
+      toggleFavoriteChannel(dragChannel.id);
+    }
+    setDragChannel(null);
+    setChannelDrop(null);
+  }
+
+  function sectionDropHandlers(sectionId: string | null): {
+    onDragOver: (event: DragEvent<HTMLDivElement>) => void;
+    onDrop: (event: DragEvent<HTMLDivElement>) => void;
+  } {
+    return {
+      onDragOver: (event) => {
+        if (favDrag?.kind === 'channel') {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'move';
+          return;
+        }
+        if (!dragChannel) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
+      },
+      onDrop: (event) => {
+        if (event.defaultPrevented) return;
+        if (favDrag?.kind === 'channel') {
+          event.preventDefault();
+          const id = favDrag.id;
+          setFavDrag(null);
+          setFavOver(null);
+          toggleFavoriteChannel(id);
+          if (sectionId !== null) {
+            const target = customSections.find((section) => section.id === sectionId);
+            if (target && !target.channelIds.includes(id)) {
+              assignChannelToSection(id, sectionId);
+            }
+          }
+          return;
+        }
+        if (!dragChannel) return;
+        event.preventDefault();
+        const sourceSection = sectionOf(dragChannel.id);
+        if (sectionId !== null) {
+          const target = customSections.find((section) => section.id === sectionId);
+          if (target && !target.channelIds.includes(dragChannel.id)) {
+            assignChannelToSection(dragChannel.id, sectionId);
+          }
+        } else if (sourceSection !== null) {
+          assignChannelToSection(dragChannel.id, null);
+        }
+        setDragChannel(null);
+        setChannelDrop(null);
+      },
+    };
+  }
+
+  function openDraft(entry: DraftEntry): void {
+    if (entry.kind === 'channel') {
+      selectChannel(entry.targetId);
+    } else {
+      const peer =
+        peerMap.get(entry.targetId) ??
+        ({
+          id: entry.targetId,
+          displayName: 'Личный чат',
+          role: 'member',
+        } as DmParticipant);
+      openDirectChat(peer);
+    }
+    onNavigate?.();
+  }
+
+  function addSection(): void {
+    const name = window.prompt('Название нового раздела');
+    if (!name?.trim()) return;
+    const id = createSection(name);
+    if (id) {
+      setSidebarFilter('all');
+      if (sidebarCollapsed[id]) toggleSidebarSection(id);
+    }
+  }
+
+  function promptRenameSection(sectionId: string, currentName: string): void {
+    const next = window.prompt('Переименовать раздел', currentName);
+    if (next?.trim()) renameSection(sectionId, next);
+  }
+
+  function confirmDeleteSection(sectionId: string, name: string): void {
+    if (
+      window.confirm(
+        `Удалить раздел «${name}»? Каналы вернутся в обычные разделы, настройки каналов сохранятся.`,
+      )
+    ) {
+      deleteSection(sectionId);
+    }
+  }
+
+  const filters: { id: typeof sidebarFilter; title: string }[] = [
+    { id: 'all', title: 'Все каналы' },
+    { id: 'unread', title: 'Непрочитанные' },
+    { id: 'favorites', title: 'Избранное' },
+    { id: 'mentions', title: 'Упоминания' },
+  ];
+
+  const noFilteredChannels =
+    !showFavorites &&
+    !showDrafts &&
+    filteredVoice.length === 0 &&
+    filteredText.length === 0 &&
+    customSectionItems.every((item) => item.channels.filter(matchesFilter).length === 0);
+
   return (
     <aside
       className={cn(
         'relative flex shrink-0 flex-col border-r border-line bg-panel',
+        sidebarDensity === 'compact' && 'sidebar-compact',
         resizeWidth !== null && 'select-none',
       )}
       style={{ width: currentWidth, maxWidth: 'calc(100vw - 68px)' }}
@@ -690,7 +1229,7 @@ export function Sidebar({
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-sm font-bold tracking-wide text-white">
+            <span className="truncate text-sm font-bold tracking-wide text-slate-100">
               {serverName ?? serverLabel(config?.serverName)}
             </span>
             {isWorkServer && (
@@ -736,6 +1275,17 @@ export function Sidebar({
         >
           <Users className="h-4 w-4" />
         </button>
+        {onHideSidebar && (
+          <button
+            type="button"
+            className="icon-btn hidden h-8 w-8 shrink-0 md:inline-flex"
+            onClick={onHideSidebar}
+            title="Скрыть сайдбар"
+            aria-label="Скрыть сайдбар"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto px-2 pb-3">
@@ -760,11 +1310,11 @@ export function Sidebar({
             onOpenMentions();
             onNavigate?.();
           }}
-          className="sidebar-item mb-1 mt-0.5 w-full"
-          title="Сообщения с упоминанием вас"
+          className="sidebar-item mb-0.5 mt-0.5 w-full"
+          title="Упоминания, реакции и ответы на ваши сообщения"
         >
           <AtSign className="h-4 w-4 shrink-0" />
-          <span className="min-w-0 flex-1 truncate text-left">Упоминания</span>
+          <span className="min-w-0 flex-1 truncate text-left">Активность</span>
           {mentionsTotal > 0 && (
             <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-300">
               {mentionsTotal > 99 ? '99+' : mentionsTotal}
@@ -774,8 +1324,34 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => {
+            onOpenDiscussions();
+            onNavigate?.();
+          }}
+          className="sidebar-item mb-0.5 mt-0.5 w-full"
+          title="Обсуждения и ветки с ответами"
+        >
+          <MessageSquare className="h-4 w-4 shrink-0" />
+          <span className="min-w-0 flex-1 truncate text-left">Обсуждения</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
             openDmScreen();
             onNavigate?.();
+          }}
+          onDragOver={(event) => {
+            if (favDrag?.kind === 'dm') {
+              event.preventDefault();
+              event.dataTransfer.dropEffect = 'move';
+            }
+          }}
+          onDrop={(event) => {
+            if (favDrag?.kind !== 'dm') return;
+            event.preventDefault();
+            const id = favDrag.id;
+            setFavDrag(null);
+            setFavOver(null);
+            toggleFavoriteDm(id);
           }}
           className={cn(
             'sidebar-item mb-1 mt-0.5 w-full',
@@ -791,90 +1367,386 @@ export function Sidebar({
             </span>
           )}
         </button>
+
+        <div className="mt-1 flex items-center gap-1 px-0.5">
+          {filters.map((filter) => {
+            const Icon = sameFilterIcon(filter.id);
+            const active = sidebarFilter === filter.id;
+            return (
+              <button
+                key={filter.id}
+                type="button"
+                onClick={() => setSidebarFilter(filter.id)}
+                title={filter.title}
+                aria-pressed={active}
+                className={cn(
+                  'flex h-7 flex-1 items-center justify-center rounded-lg border transition',
+                  active
+                    ? 'border-accent/50 bg-accent/15 text-accent'
+                    : 'border-line bg-panel/40 text-muted hover:bg-panel3 hover:text-slate-200',
+                )}
+              >
+                <Icon className="h-3.5 w-3.5" />
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={markAllRead}
+            disabled={!hasAnyUnread}
+            title="Отметить всё прочитанным"
+            aria-label="Отметить всё прочитанным"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-line bg-panel/40 text-muted transition hover:bg-panel3 hover:text-slate-200 disabled:opacity-35"
+          >
+            <CheckCheck className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={collapseAllSections}
+            title="Свернуть или развернуть все разделы"
+            aria-label="Свернуть или развернуть все разделы"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-line bg-panel/40 text-muted transition hover:bg-panel3 hover:text-slate-200"
+          >
+            <ChevronsUp className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {unreadChannels.length > 2 && sidebarFilter !== 'unread' && (
+          <button
+            type="button"
+            onClick={() => setSidebarFilter('unread')}
+            className="sidebar-item mt-1.5 w-full border border-accent/25 bg-accent/[0.06] text-slate-200"
+            title="Показать только непрочитанные каналы"
+          >
+            <CircleDot className="h-4 w-4 shrink-0 text-accent" />
+            <span className="min-w-0 flex-1 truncate text-left">Непрочитанные</span>
+            <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+              {unreadTotalFiltered > 99 ? '99+' : unreadTotalFiltered}
+            </span>
+          </button>
+        )}
+
         <DragContext.Provider value={dragState}>
-        {!isWorkServer && (
-          <>
-            <SectionTitle
-              collapsed={sidebarCollapsed.voice}
-              onToggle={() => toggleSidebarSection('voice')}
-              onAdd={canManageChannels ? onOpenAdmin : undefined}
-            >
-              Голосовые каналы
-            </SectionTitle>
-            {!sidebarCollapsed.voice && (
-              <div className="space-y-0.5">
-                {voiceChannels.map((channel) => {
-                  const inChannel = users.filter((user) => user.channelId === channel.id);
-                  return (
-                    <ChannelRow
-                      key={channel.id}
-                      channel={channel}
-                      users={inChannel}
-                      speaking={speakingSet}
-                      unread={0}
-                      mentions={0}
-                      messageCount={0}
-                      connected={voiceChannelId === channel.id}
-                      active={!dmOpen && activeChannelId === channel.id}
-                      channelDrag={channelDrag}
-                      onClick={() => handleChannel(channel)}
-                    />
-                  );
-                })}
+          {showFavorites && (
+            <>
+              <SectionTitle
+                collapsed={Boolean(sidebarCollapsed.favorites)}
+                onToggle={() => toggleSidebarSection('favorites')}
+                badge={favoriteChannelItems.length + favoriteDmItems.length}
+              >
+                Избранное
+              </SectionTitle>
+              {!sidebarCollapsed.favorites && (
+                <div
+                  className="space-y-0.5 rounded-lg"
+                  onDragOver={(event) => {
+                    if (dragChannel) {
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = 'move';
+                    }
+                  }}
+                  onDrop={handleFavoritesDrop}
+                >
+                  {favoriteChannelItems.map((channel) => renderChannelRow(channel, true))}
+                  {favoriteDmItems.map((peer) => {
+                    const dragging = favDrag?.kind === 'dm' && favDrag.id === peer.id;
+                    const dropBefore =
+                      favOver?.kind === 'dm' &&
+                      favOver.id === peer.id &&
+                      favOver.after === false;
+                    const dropAfter =
+                      favOver?.kind === 'dm' && favOver.id === peer.id && favOver.after;
+                    const active = dmOpen && dmPeer?.id === peer.id;
+                    const peerUnread = dmUnread[peer.id] ?? 0;
+                    const live = users.find((user) => user.id === peer.id);
+                    return (
+                      <div
+                        key={peer.id}
+                        draggable
+                        onDragStart={(event) => {
+                          event.dataTransfer.effectAllowed = 'move';
+                          event.dataTransfer.setData('text/plain', peer.id);
+                          setFavDrag({ kind: 'dm', id: peer.id });
+                          setFavOver(null);
+                        }}
+                        onDragEnd={() => {
+                          setFavDrag(null);
+                          setFavOver(null);
+                        }}
+                        onDragOver={(event) => {
+                          if (favDrag?.kind !== 'dm' || favDrag.id === peer.id) return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          event.dataTransfer.dropEffect = 'move';
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          const after = event.clientY > rect.top + rect.height / 2;
+                          setFavOver((prev) =>
+                            prev?.kind === 'dm' && prev.id === peer.id && prev.after === after
+                              ? prev
+                              : { kind: 'dm', id: peer.id, after },
+                          );
+                        }}
+                        onDrop={(event) => {
+                          if (favDrag?.kind !== 'dm' || favDrag.id === peer.id) return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          const after = event.clientY > rect.top + rect.height / 2;
+                          reorderFavorite('dm', favDrag.id, peer.id, after);
+                          setFavDrag(null);
+                          setFavOver(null);
+                        }}
+                        className={cn('relative rounded-lg', dragging && 'opacity-40')}
+                      >
+                        {dropBefore && (
+                          <span className="pointer-events-none absolute inset-x-1 top-0 z-10 h-0.5 rounded-full bg-accent" />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            openDirectChat(peer);
+                            onNavigate?.();
+                          }}
+                          className={cn(
+                            'sidebar-item group pr-7',
+                            active && 'sidebar-item-active',
+                          )}
+                          title={`${peer.displayName} · перетащите, чтобы изменить порядок`}
+                        >
+                          <GripVertical
+                            className="h-3 w-3 shrink-0 text-muted/35 transition group-hover:text-muted/80"
+                            aria-hidden
+                          />
+                          <Avatar id={peer.id} name={peer.displayName} size="xs" />
+                          <span className="min-w-0 flex-1 truncate">{peer.displayName}</span>
+                          <StatusEmoji
+                            status={live ? live.status : peer.status}
+                            className="text-[11px]"
+                          />
+                          <LabelBadge label={live?.label ?? peer.label} />
+                          {peerUnread > 0 && (
+                            <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-bold text-white">
+                              {peerUnread > 99 ? '99+' : peerUnread}
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            toggleFavoriteDm(peer.id);
+                          }}
+                          className="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-amber-300 transition hover:bg-panel2"
+                          title="Убрать из избранного"
+                          aria-label={`Убрать ${peer.displayName} из избранного`}
+                        >
+                          <Star className="h-3.5 w-3.5 fill-current" />
+                        </button>
+                        {dropAfter && (
+                          <span className="pointer-events-none absolute inset-x-1 bottom-0 z-10 h-0.5 rounded-full bg-accent" />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+
+          {showDrafts && (
+            <>
+              <SectionTitle
+                collapsed={Boolean(sidebarCollapsed.drafts)}
+                onToggle={() => toggleSidebarSection('drafts')}
+                badge={drafts.length}
+              >
+                Черновики
+              </SectionTitle>
+              {!sidebarCollapsed.drafts && (
+                <div className="space-y-0.5">
+                  {drafts.map((entry) => {
+                    let label = 'Канал';
+                    let Icon: typeof Hash = Hash;
+                    if (entry.kind === 'channel') {
+                      const channel = channels.find((item) => item.id === entry.targetId);
+                      label = channel?.name ?? 'Канал';
+                      Icon = channel?.private ? Lock : channel?.type === 'voice' ? Volume2 : Hash;
+                    } else {
+                      label = peerMap.get(entry.targetId)?.displayName ?? 'Личный чат';
+                      Icon = MessageCircle;
+                    }
+                    const preview = entry.text.replace(/\s+/g, ' ').trim();
+                    return (
+                      <div
+                        key={entry.key}
+                        className="group relative"
+                        draggable={false}
+                        onDragStart={(event) => event.preventDefault()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openDraft(entry)}
+                          className="sidebar-item items-start pr-7"
+                          title={`Открыть черновик · ${label}`}
+                        >
+                          <FileText className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center gap-1 text-[12px] font-medium text-slate-200">
+                              <Icon className="h-3 w-3 shrink-0 text-muted" />
+                              <span className="truncate">{label}</span>
+                            </span>
+                            <span className="mt-0.5 line-clamp-2 block text-[11px] leading-snug text-muted">
+                              {preview || 'Пустой черновик'}
+                            </span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            removeDraft(entry);
+                          }}
+                          className="absolute right-1 top-1.5 flex h-6 w-6 items-center justify-center rounded-md text-muted opacity-0 transition hover:bg-danger/15 hover:text-danger group-hover:opacity-100 focus-visible:opacity-100"
+                          title="Удалить черновик"
+                          aria-label={`Удалить черновик ${label}`}
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+
+          {sidebarFilter === 'favorites' &&
+            favoriteChannelItems.length === 0 &&
+            favoriteDmItems.length === 0 && (
+              <p className="px-2 py-8 text-center text-xs leading-relaxed text-muted">
+                В избранном пока пусто. Нажмите ☆ в меню канала или на карточке личного чата,
+                чтобы закрепить его здесь.
+              </p>
+            )}
+
+          {sidebarFilter !== 'favorites' && !isWorkServer && (filteredVoice.length > 0 || !isFiltered) && (
+            <div {...sectionDropHandlers(null)}>
+              <SectionTitle
+                collapsed={sidebarCollapsed.voice}
+                onToggle={() => toggleSidebarSection('voice')}
+                onAdd={canManageChannels ? onOpenAdmin : undefined}
+              >
+                Голосовые каналы
+              </SectionTitle>
+              {!sidebarCollapsed.voice && (
+                <div className="space-y-0.5">
+                  {filteredVoice.map((channel) => renderChannelRow(channel))}
+                  {isFiltered && filteredVoice.length === 0 && (
+                    <p className="px-2 py-2 text-[11px] text-muted">Нет подходящих каналов</p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {sidebarFilter !== 'favorites' &&
+            (filteredText.length > 0 || !isFiltered || isWorkServer) && (
+              <div {...sectionDropHandlers(null)}>
+                <SectionTitle
+                  collapsed={sidebarCollapsed.text}
+                  onToggle={() => toggleSidebarSection('text')}
+                  onAdd={canManageChannels ? onOpenAdmin : undefined}
+                >
+                  {isWorkServer ? 'Чаты' : 'Текстовые каналы'}
+                </SectionTitle>
+                {!sidebarCollapsed.text && (
+                  <div className="space-y-0.5">
+                    {filteredText.map((channel) => renderChannelRow(channel))}
+                    {isFiltered && filteredText.length === 0 && (
+                      <p className="px-2 py-2 text-[11px] text-muted">Нет подходящих каналов</p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
-          </>
-        )}
 
-        <SectionTitle
-          collapsed={sidebarCollapsed.text}
-          onToggle={() => toggleSidebarSection('text')}
-          onAdd={canManageChannels ? onOpenAdmin : undefined}
-        >
-          {isWorkServer ? 'Чаты' : 'Текстовые каналы'}
-        </SectionTitle>
-        {!sidebarCollapsed.text && (
-          <div className="space-y-0.5">
-            {textChannels.map((channel) => {
-              const inConference = isWorkServer
-                ? users.filter((user) => user.channelId === channel.id)
-                : [];
+          {sidebarFilter !== 'favorites' &&
+            customSectionItems.map(({ section, channels: sectionChannels }) => {
+              const filtered = sectionChannels.filter(matchesFilter);
+              if (!isFiltered && sectionChannels.length === 0) {
+                // Пустой раздел всё равно показываем, чтобы в него можно было перетащить канал.
+              } else if (isFiltered && filtered.length === 0) {
+                return null;
+              }
               return (
-                <ChannelRow
-                  key={channel.id}
-                  channel={channel}
-                  users={inConference}
-                  speaking={speakingSet}
-                  unread={unread[channel.id] ?? 0}
-                  mentions={mentionUnread[channel.id] ?? 0}
-                  messageCount={messageCounts[channel.id] ?? 0}
-                  connected={isWorkServer && voiceChannelId === channel.id}
-                  active={!dmOpen && activeChannelId === channel.id}
-                  channelDrag={channelDrag}
-                  onClick={() => handleChannel(channel)}
-                  workChat={isWorkServer}
-                />
+                <div key={section.id} {...sectionDropHandlers(section.id)}>
+                  <SectionTitle
+                    collapsed={Boolean(sidebarCollapsed[section.id])}
+                    onToggle={() => toggleSidebarSection(section.id)}
+                    badge={sectionChannels.length}
+                    onRename={() => promptRenameSection(section.id, section.name)}
+                    onDelete={() => confirmDeleteSection(section.id, section.name)}
+                  >
+                    {section.name}
+                  </SectionTitle>
+                  {!sidebarCollapsed[section.id] && (
+                    <div className="space-y-0.5">
+                      {filtered.map((channel) => renderChannelRow(channel))}
+                      {filtered.length === 0 && (
+                        <p className="rounded-lg border border-dashed border-line px-2 py-2 text-center text-[10px] leading-relaxed text-muted">
+                          Перетащите сюда канал или выберите раздел в меню канала
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
               );
             })}
-          </div>
-        )}
 
-        {(isWorkServer ? textChannels.length === 0 : channels.length === 0) && (
-          <p className="px-2 py-6 text-center text-xs text-muted">
-            {isWorkServer
-              ? 'Чатов пока нет. Администратор может создать их в панели управления.'
-              : 'Каналов пока нет. Администратор может создать их в панели управления.'}
-          </p>
-        )}
+          {sidebarFilter !== 'favorites' && noFilteredChannels && isFiltered && (
+            <p className="px-2 py-8 text-center text-xs leading-relaxed text-muted">
+              {sidebarFilter === 'unread'
+                ? 'Нет непрочитанных каналов. Все сообщения прочитаны.'
+                : 'Каналов с упоминаниями нет.'}
+            </p>
+          )}
+
+          {sidebarFilter === 'all' &&
+            (isWorkServer ? defaultText.length === 0 : channels.length === 0) &&
+            customSections.length === 0 && (
+              <p className="px-2 py-6 text-center text-xs text-muted">
+                {isWorkServer
+                  ? 'Чатов пока нет. Администратор может создать их в панели управления.'
+                  : 'Каналов пока нет. Администратор может создать их в панели управления.'}
+              </p>
+            )}
+
+          {sidebarFilter !== 'favorites' && (
+            <button
+              type="button"
+              onClick={addSection}
+              className="sidebar-item mt-2 w-full border border-dashed border-line text-muted hover:border-accent/40 hover:text-slate-200"
+              title="Создать свой раздел каналов"
+            >
+              <FolderPlus className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate text-left">Новый раздел</span>
+            </button>
+          )}
         </DragContext.Provider>
       </div>
 
-      <UserBar onOpenSettings={onOpenSettings} onOpenAdmin={onOpenAdmin} />
+      <SidebarVoiceBar />
       <OnlineModal
         open={onlineOpen}
         onClose={() => setOnlineOpen(false)}
         onNavigate={onNavigate}
       />
+      {settingsChannel && (
+        <ChannelSettingsModal
+          channel={channels.find((channel) => channel.id === settingsChannel.id) ?? null}
+          onClose={() => setSettingsChannel(null)}
+        />
+      )}
       <div
         role="separator"
         aria-orientation="vertical"

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Loader2, Settings2, X } from 'lucide-react';
-import { saveStatus } from '../lib/actions';
+import { Loader2, Power, Settings2, X } from 'lucide-react';
+import { logout, saveStatus } from '../lib/actions';
 import {
   STATUS_EMOJIS,
   STATUS_PRESETS,
@@ -57,12 +57,14 @@ export function QuickStatusMenu({
 
   return (
     <>
-      <div className="absolute bottom-full left-1 right-1 z-[56] mb-2 max-w-[320px] animate-rise overflow-hidden rounded-xl border border-line bg-panel2 shadow-panel">
-        <div className="flex items-center justify-between border-b border-line px-3 py-2.5">
+      <div className="absolute right-0 top-full z-[56] mt-2 w-[min(320px,calc(100vw-16px))] animate-rise overflow-hidden rounded-xl border border-line bg-panel2 shadow-panel">
+        <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2.5">
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-slate-100">Статус</p>
+            <p className="truncate text-xs font-semibold text-slate-100">
+              {me?.displayName ?? 'Профиль'}
+            </p>
             <p className="truncate text-[10px] text-muted">
-              {active ? statusLabel(active) : 'Выберите смайлик — статус установится сразу'}
+              {active ? statusLabel(active) : 'Без статуса · выберите смайлик'}
             </p>
           </div>
           {active && (
@@ -135,6 +137,17 @@ export function QuickStatusMenu({
             <Settings2 className="h-3.5 w-3.5 text-muted" />
           )}
           Свой статус, смайлик и срок сброса…
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            onClose();
+            logout();
+          }}
+          className="flex w-full items-center gap-2 border-t border-line px-3 py-2.5 text-left text-[11px] font-medium text-slate-300 transition hover:bg-danger/10 hover:text-danger"
+        >
+          <Power className="h-3.5 w-3.5" />
+          Выйти из аккаунта
         </button>
       </div>
     </>

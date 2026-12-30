@@ -14,6 +14,7 @@ import {
 import type { Channel } from '@tsds/shared';
 import { Avatar } from './Avatar';
 import { Chat } from './Chat';
+import { TopBarActions } from './TopBarActions';
 import { BroadcastBanner, VoiceStage } from './VoiceStage';
 import { useApp } from '../lib/store';
 import { joinVoice, leaveVoice } from '../lib/actions';
@@ -71,7 +72,15 @@ function DesktopDownloadBanner() {
   );
 }
 
-export function ChannelView({ channel }: { channel: Channel }) {
+export function ChannelView({
+  channel,
+  onOpenSettings,
+  onOpenAdmin,
+}: {
+  channel: Channel;
+  onOpenSettings: () => void;
+  onOpenAdmin: () => void;
+}) {
   const users = useApp((state) => state.users);
   const serverKind = useApp((state) => state.serverKind);
   const voiceChannelId = useApp((state) => state.voice.channelId);
@@ -96,7 +105,7 @@ export function ChannelView({ channel }: { channel: Channel }) {
         : 'Текстовый канал';
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[#0b0e14]">
+    <div className="flex min-h-0 flex-1 flex-col bg-bg">
       <header className="hidden h-16 shrink-0 items-center justify-between gap-4 border-b border-line bg-panel/50 px-4 backdrop-blur sm:px-5 md:flex">
         <div className="flex min-w-0 items-center gap-2.5">
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-panel2 text-muted">
@@ -124,7 +133,7 @@ export function ChannelView({ channel }: { channel: Channel }) {
                 Отключиться
               </button>
             ) : (
-              <span className="hidden items-center gap-1.5 rounded-full border border-line bg-panel2 px-3 py-1.5 text-[11px] text-muted sm:flex">
+              <span className="hidden items-center gap-1.5 rounded-full border border-line bg-panel2 px-3 py-1.5 text-[11px] text-muted lg:flex">
                 <span className="h-1.5 w-1.5 rounded-full bg-muted/60" />
                 вы не в голосовом канале
               </span>
@@ -136,7 +145,7 @@ export function ChannelView({ channel }: { channel: Channel }) {
                 Отключиться
               </button>
             ) : (
-              <span className="hidden items-center gap-1.5 rounded-full border border-line bg-panel2 px-3 py-1.5 text-[11px] text-muted sm:flex">
+              <span className="hidden items-center gap-1.5 rounded-full border border-line bg-panel2 px-3 py-1.5 text-[11px] text-muted lg:flex">
                 <span
                   className={cn(
                     'h-1.5 w-1.5 rounded-full',
@@ -147,11 +156,12 @@ export function ChannelView({ channel }: { channel: Channel }) {
               </span>
             )
           ) : (
-            <span className="hidden items-center gap-1.5 rounded-full border border-line bg-panel2 px-3 py-1.5 text-[11px] text-muted sm:flex">
+            <span className="hidden items-center gap-1.5 rounded-full border border-line bg-panel2 px-3 py-1.5 text-[11px] text-muted lg:flex">
               <Users className="h-3.5 w-3.5" />
               {users.length} в сети
             </span>
           )}
+          <TopBarActions onOpenSettings={onOpenSettings} onOpenAdmin={onOpenAdmin} />
         </div>
       </header>
 
@@ -180,7 +190,7 @@ export function ChannelView({ channel }: { channel: Channel }) {
             className={cn(
               'flex min-h-0 flex-col border-line lg:static lg:h-auto lg:w-[360px] lg:shrink-0 lg:border-l lg:border-t-0',
               chatExpanded
-                ? 'fixed inset-0 z-40 bg-[#0b0e14] lg:bg-panel/40'
+                ? 'fixed inset-0 z-40 bg-bg lg:bg-panel/40'
                 : 'hidden bg-panel/40 lg:flex',
             )}
           >

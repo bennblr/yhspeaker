@@ -10,6 +10,9 @@ object AppPrefs {
     private const val KEY_SERVER = "server_url"
     private const val KEY_SERVERS = "servers"
     private const val KEY_FCM = "fcm_token"
+    private const val KEY_NOTIFY_TOKEN = "notify_token"
+    private const val KEY_NOTIFY_SERVER = "notify_server"
+    private const val KEY_NOTIFY_FCM = "notify_fcm"
     private const val KEY_PENDING_DM = "pending_dm"
     private const val KEY_PENDING_CHANNEL = "pending_channel"
     private const val KEY_PENDING_CHANNEL_SERVER = "pending_channel_server"
@@ -59,6 +62,35 @@ object AppPrefs {
 
     fun setFcmToken(context: Context, token: String) {
         prefs(context).edit().putString(KEY_FCM, token).apply()
+    }
+
+    fun notifyToken(context: Context): String? =
+        prefs(context).getString(KEY_NOTIFY_TOKEN, null)?.takeIf { it.isNotBlank() }
+
+    fun notifyServer(context: Context): String? =
+        prefs(context).getString(KEY_NOTIFY_SERVER, null)?.takeIf { it.isNotBlank() }
+
+    fun notifyUsesFcm(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_NOTIFY_FCM, false)
+
+    fun setNotifyAuth(
+        context: Context,
+        token: String?,
+        serverUrl: String? = null,
+        fcm: Boolean? = null,
+    ) {
+        val editor = prefs(context).edit()
+        if (token.isNullOrBlank()) {
+            editor
+                .remove(KEY_NOTIFY_TOKEN)
+                .remove(KEY_NOTIFY_SERVER)
+                .remove(KEY_NOTIFY_FCM)
+        } else {
+            editor.putString(KEY_NOTIFY_TOKEN, token)
+            if (!serverUrl.isNullOrBlank()) editor.putString(KEY_NOTIFY_SERVER, serverUrl)
+            if (fcm != null) editor.putBoolean(KEY_NOTIFY_FCM, fcm)
+        }
+        editor.apply()
     }
 
     fun setPendingDm(context: Context, userId: String) {

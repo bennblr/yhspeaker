@@ -4,24 +4,36 @@ export default {
   theme: {
     extend: {
       colors: {
-        bg: '#0a0c11',
-        panel: '#0f1219',
-        panel2: '#141824',
-        panel3: '#1a1f2d',
-        line: '#232a3b',
-        accent: '#6c7cff',
-        accent2: '#9a6bff',
+        bg: 'rgb(var(--color-bg) / <alpha-value>)',
+        panel: 'rgb(var(--color-panel) / <alpha-value>)',
+        panel2: 'rgb(var(--color-panel2) / <alpha-value>)',
+        panel3: 'rgb(var(--color-panel3) / <alpha-value>)',
+        line: 'rgb(var(--color-line) / <alpha-value>)',
+        accent: 'rgb(var(--color-accent) / <alpha-value>)',
+        accent2: 'rgb(var(--color-accent2) / <alpha-value>)',
         ok: '#37d39b',
         warn: '#f5b544',
         danger: '#ff5d73',
-        muted: '#8a93a8',
+        muted: 'rgb(var(--color-muted) / <alpha-value>)',
+        slate: {
+          100: 'rgb(var(--slate-100) / <alpha-value>)',
+          200: 'rgb(var(--slate-200) / <alpha-value>)',
+          300: 'rgb(var(--slate-300) / <alpha-value>)',
+          400: 'rgb(var(--slate-400) / <alpha-value>)',
+          500: 'rgb(var(--slate-500) / <alpha-value>)',
+          600: 'rgb(var(--slate-600) / <alpha-value>)',
+          700: 'rgb(var(--slate-600) / <alpha-value>)',
+          800: 'rgb(var(--slate-600) / <alpha-value>)',
+          900: 'rgb(var(--slate-600) / <alpha-value>)',
+          950: 'rgb(var(--slate-600) / <alpha-value>)',
+        },
       },
       fontFamily: {
         sans: ['Inter', 'Segoe UI', 'system-ui', 'sans-serif'],
       },
       boxShadow: {
         glow: '0 0 40px rgba(108, 124, 255, 0.25)',
-        panel: '0 20px 60px rgba(0, 0, 0, 0.45)',
+        panel: 'var(--shadow-panel)',
       },
       keyframes: {
         'pulse-soft': {

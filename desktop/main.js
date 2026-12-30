@@ -4,6 +4,7 @@ const {
   app,
   BrowserWindow,
   Menu,
+  Notification,
   Tray,
   nativeImage,
   dialog,
@@ -102,6 +103,8 @@ let toastCurrent = null;
 let toastQueue = [];
 let toastTimer = null;
 let toastSeq = 0;
+// Ссылки на системные уведомления, чтобы сборщик мусора не убрал их до клика.
+const activeNotifications = new Set();
 const TOAST_WIDTH = 360;
 const TOAST_HEIGHT = 104;
 const TOAST_DURATION = 6500;
@@ -353,6 +356,14 @@ function createMainWindow(serverUrl) {
   mainWindow.webContents.on('render-process-gone', () => {
     sendPtt(false);
     if (!quitting && mainWindow) mainWindow.reload();
+  });
+
+  // Закрытие окна сворачивает приложение в трей: WebView и сокет остаются
+  // живыми, поэтому системные уведомления продолжают приходить.
+  mainWindow.on('close', (event) => {
+    if (quitting) return;
+    event.preventDefault();
+    mainWindow?.hide();
   });
 
   mainWindow.on('closed', () => {
@@ -726,14 +737,51 @@ function showToast(value) {
   if (!toastCurrent) presentNextToast();
 }
 
+function openNotificationRoute(payload) {
+  const route = toastRoute(payload);
+  showMainWindow();
+  const send = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('notify:clicked', route);
+    }
+  };
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.isLoading()) {
+    mainWindow.webContents.once('did-finish-load', send);
+  } else {
+    send();
+  }
+}
+
 function handleToastClick() {
   const current = toastCurrent;
   if (!current) return;
   dismissToast();
-  showMainWindow();
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('notify:clicked', toastRoute(current.payload));
+  openNotificationRoute(current.payload);
+}
+
+function showSystemNotification(value) {
+  const payload = sanitizeToastPayload(value);
+  if (!payload) return;
+  if (!Notification.isSupported()) {
+    showToast(payload);
+    return;
   }
+  const notification = new Notification({
+    title: payload.title,
+    body: payload.body,
+    icon: iconPath(),
+    silent: false,
+    timeoutType: 'default',
+  });
+  activeNotifications.add(notification);
+  const cleanup = () => activeNotifications.delete(notification);
+  notification.on('click', () => {
+    cleanup();
+    openNotificationRoute(payload);
+  });
+  notification.on('close', cleanup);
+  notification.on('failed', cleanup);
+  notification.show();
 }
 
 function destroyToast() {
@@ -941,6 +989,9 @@ async function promptInstallUpdate(info, force = false) {
       noLink: true,
     });
     if (response === 0) {
+      // Закрытие окна сворачивает приложение в трей, поэтому при установке
+      // обновления явно разрешаем окну закрыться.
+      quitting = true;
       setImmediate(() => autoUpdater.quitAndInstall(true, true));
     }
   } catch (error) {
@@ -960,6 +1011,9 @@ function configureAutoUpdater() {
     const manual = manualUpdateCheck;
     manualUpdateCheck = false;
     reportUpdateError(error, manual);
+  });
+  autoUpdater.on('before-quit-for-update', () => {
+    quitting = true;
   });
   autoUpdater.on('update-not-available', () => {
     const manual = manualUpdateCheck;
@@ -1393,7 +1447,7 @@ ipcMain.on('overlay:set-state', (_event, value) => {
 
 ipcMain.on('notify:show', (_event, payload) => {
   if (quitting) return;
-  showToast(payload);
+  showSystemNotification(payload);
 });
 
 ipcMain.on('toast:clicked', () => handleToastClick());

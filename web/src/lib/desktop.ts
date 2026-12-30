@@ -123,7 +123,7 @@ export interface DesktopBridge {
   setPttKey: (accelerator: string) => Promise<boolean>;
   setMicMode: (mode: DesktopMicMode) => Promise<DesktopMicMode>;
   setMicState: (state: DesktopMicState) => void;
-  // Появилось в клиенте 1.2.0: уведомления поверх всех окон.
+  // Появилось в клиенте 1.2.0: системные уведомления Windows.
   notify?: (payload: DesktopNotifyPayload) => void;
   onNotifyClick?: (callback: (route: DesktopNotifyRoute) => void) => () => void;
   // Появилось в клиенте 1.0.7: оверлей канала поверх всех окон.

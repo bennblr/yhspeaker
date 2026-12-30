@@ -33,7 +33,7 @@ export function Toasts() {
           <div
             key={toast.id}
             className={cn(
-              'pointer-events-auto flex animate-rise items-start gap-3 rounded-xl border bg-[#111520]/95 p-3.5 shadow-panel backdrop-blur',
+              'pointer-events-auto flex animate-rise items-start gap-3 rounded-xl border bg-panel/95 p-3.5 shadow-panel backdrop-blur',
               style.border,
             )}
           >
